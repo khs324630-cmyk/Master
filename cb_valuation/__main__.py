@@ -13,7 +13,7 @@ from .xlio import make_template, read_input, write_result
 def _extract(pdf, xlsx):
     from .pdf_extract import extract
     ex = extract(pdf)
-    make_template(xlsx, ex["values"], ex["opts"], ex["report"], ex["notes"], ex["log"])
+    make_template(xlsx, ex["values"], ex["opts"], ex["report"], ex["notes"], ex["log"], ex["curve"] or [])
     for e in ex["log"]:
         if e["status"] in ("미인식", "확인필요"):
             print(f"[{e['status']}] {e['label']}")

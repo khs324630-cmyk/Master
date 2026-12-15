@@ -14,6 +14,8 @@ from datetime import date
 import numpy as np
 from dateutil.relativedelta import relativedelta
 
+from .curve import Curve
+
 
 # ---------------------------------------------------------------- 입력
 @dataclass
@@ -49,7 +51,14 @@ class CBInput:
     refix_months: int                # 리픽싱 주기(개월, 0=없음)
     refix_start: date | None
     steps_per_year: int
-    rate_mode: str = "연복리"         # 연복리 / 연속복리
+    rate_mode: str = "연속복리"       # 단일 수익률 입력 시 해석: 연복리 / 연속복리
+    use_curve: bool = False          # 금리커브 사용
+    curve_type: str = "만기수익률"    # 만기수익률(붓스트래핑) / 현물이자율
+    rf_curve: list = field(default_factory=list)      # [(만기(년), 수익률)]
+    risky_curve: list = field(default_factory=list)
+    rf_cpn_months: int = 6           # 국고채 이표주기
+    risky_cpn_months: int = 3        # 회사채 이표주기
+    risky_shift: float = 0.0         # 민감도용 위험할인율 평행이동
     u_report: float | None = None
     d_report: float | None = None
     p_report: float | None = None
@@ -108,8 +117,18 @@ def option_price(c: CBInput, o: OptionDate) -> float:
     return redemption_amount(c, o.when, o.yld or 0.0)
 
 
-def disc(rate: float, t: float, mode: str) -> float:
-    return math.exp(-rate * t) if mode == "연속복리" else (1 + rate) ** (-t)
+def curves(c: CBInput):
+    """(무위험 커브, 위험할인 커브). 커브 미사용 시 단일 수익률을 연속복리로 환산한 수평 커브."""
+    def make(pts, cpn, flat, name):
+        if c.use_curve and len(pts) >= 1:
+            t, r = zip(*sorted(pts))
+            if c.curve_type == "현물이자율":
+                return Curve.from_spot(t, r, c.rate_mode, name)
+            return Curve.bootstrap(t, r, cpn, name)
+        return Curve.flat(flat, c.rate_mode, name)
+    rf = make(c.rf_curve, c.rf_cpn_months, c.rf, "무위험")
+    rk = make(c.risky_curve, c.risky_cpn_months, c.risky_rate, "위험할인")
+    return rf, rk.shift(c.risky_shift) if c.risky_shift else rk
 
 
 def straight_bond(c: CBInput) -> tuple[float, list[dict]]:
@@ -120,9 +139,11 @@ def straight_bond(c: CBInput) -> tuple[float, list[dict]]:
             rows.append({"일자": d, "구분": "이자", "금액": coupon_amt(c)})
     rows.append({"일자": c.maturity_date, "구분": "만기상환", "금액": maturity_redemption(c)})
     pv = 0.0
+    rk = curves(c)[1]
     for r in rows:
         r["기간(년)"] = yf(c.valuation_date, r["일자"])
-        r["할인계수"] = disc(c.risky_rate, r["기간(년)"], c.rate_mode)
+        r["현물이자율"] = float(rk.zero(r["기간(년)"]))
+        r["할인계수"] = float(rk.df(r["기간(년)"]))
         r["현재가치"] = r["금액"] * r["할인계수"]
         pv += r["현재가치"]
     return pv, rows
@@ -139,23 +160,30 @@ class TreeParam:
     u_calc: float
     d_calc: float
     p_calc: float
+    f_rf: np.ndarray = None      # 구간별 무위험 포워드이자율(연속복리)
+    f_rk: np.ndarray = None      # 구간별 위험할인 포워드이자율(연속복리)
+    p_arr: np.ndarray = None     # 구간별 위험중립확률
+    curves: tuple = None
 
 
 def tree_param(c: CBInput) -> TreeParam:
+    """CRR 트리. 위험중립확률은 구간별 무위험 포워드이자율로 p_i = (e^((f_i - q)dt) - d)/(u - d)."""
     T = yf(c.valuation_date, c.maturity_date)
     n = max(1, round(T * c.steps_per_year))
     dt = T / n
+    rf, rk = curves(c)
+    f_rf, f_rk = rf.step_fwd(n, dt), rk.step_fwd(n, dt)
     uc = math.exp(c.volatility * math.sqrt(dt))
     dc = 1 / uc
-    g = (math.exp((c.rf - c.dividend_yield) * dt) if c.rate_mode == "연속복리"
-         else (1 + c.rf) ** dt / (1 + c.dividend_yield) ** dt)
-    pc = (g - dc) / (uc - dc)
+    g = np.exp((f_rf - c.dividend_yield) * dt)
+    pc_arr = (g - dc) / (uc - dc)
     if c.use_report_tree and c.u_report and c.d_report:
         u, d = c.u_report, c.d_report
-        p = c.p_report if c.p_report else (g - d) / (u - d)
+        p_arr = np.full(n, c.p_report) if c.p_report else (g - d) / (u - d)
     else:
-        u, d, p = uc, dc, pc
-    return TreeParam(n, dt, u, d, p, uc, dc, pc)
+        u, d, p_arr = uc, dc, pc_arr
+    return TreeParam(n, dt, u, d, float(p_arr[0]), uc, dc, float(pc_arr[0]),
+                     f_rf, f_rk, p_arr, (rf, rk))
 
 
 def step_of(c: CBInput, tp: TreeParam, when: date) -> int:
@@ -182,9 +210,10 @@ def price_tree(c: CBInput, *, conversion=True, puts=True, calls=True, refix=True
                tp: TreeParam | None = None, record=None) -> dict:
     """record: 노드값을 기록할 스텝 집합. 기록값은 리픽싱 경로(전환가격 상태)의 조건부 기대값."""
     tp = tp or tree_param(c)
-    n, u, d, p = tp.n, tp.u, tp.d, tp.p
-    df_r = disc(c.rf, tp.dt, c.rate_mode)
-    df_b = disc(c.risky_rate, tp.dt, c.rate_mode)
+    n, u, d = tp.n, tp.u, tp.d
+    pa = tp.p_arr
+    dfr_a = np.exp(-tp.f_rf * tp.dt)     # 구간별 할인계수(연속복리 포워드)
+    dfb_a = np.exp(-tp.f_rk * tp.dt)
 
     # 이벤트 → 스텝
     cpn = {}
@@ -234,6 +263,7 @@ def price_tree(c: CBInput, *, conversion=True, puts=True, calls=True, refix=True
         j = np.arange(i + 1)
         S = c.stock_price * u ** j * d ** (i - j)
         E1 = V - B
+        p, df_r, df_b = pa[i], dfr_a[i], dfb_a[i]
         Bc = df_b * (p * B[1:] + (1 - p) * B[:-1]) + cpn.get(i, 0.0) * (i > 0)
         Ec = df_r * (p * E1[1:] + (1 - p) * E1[:-1])
         H = Bc + Ec
@@ -265,7 +295,7 @@ def price_tree(c: CBInput, *, conversion=True, puts=True, calls=True, refix=True
                           _idx(S, is_rfx, cps, floor, snap))
         V, B = _apply_refix(Vn, Bn, S, is_rfx, cps, floor, snap)
 
-    nodes = _expect(rec, n, p, k0, K, S0=c.stock_price, u=u, d=d, rfx=rfx, cps=cps,
+    nodes = _expect(rec, n, pa, k0, K, S0=c.stock_price, u=u, d=d, rfx=rfx, cps=cps,
                     floor=floor, snap=snap) if record else None
     return {"V": float(V[0, k0]), "B": float(B[0, k0]), "tp": tp, "K": K, "nodes": nodes,
             "steps": {"put": put_at, "call": call_at, "refix": sorted(rfx),
@@ -322,8 +352,8 @@ def _expect(rec, n, p, k0, K, S0, u, d, rfx, cps, floor, snap):
             np.add.at(Pe, (np.repeat(j, K), idx.ravel()), P.ravel())
             P = Pe
         Pn = np.zeros((i + 2, K))
-        Pn[1:] += p * P
-        Pn[:-1] += (1 - p) * P
+        Pn[1:] += p[i] * P
+        Pn[:-1] += (1 - p[i]) * P
         P = Pn
     return out
 
@@ -386,7 +416,7 @@ def sensitivity(c: CBInput, vol_shocks=(-0.10, -0.05, 0, 0.05, 0.10),
         row = []
         for dv in vol_shocks:
             cc = replace(c, volatility=max(0.01, c.volatility + dv),
-                         risky_rate=c.risky_rate + dr, use_report_tree=False)
+                         risky_shift=dr, use_report_tree=False)
             row.append(_blend_call(cc)["V"])
         grid.append(row)
     return {"vol": vol_shocks, "rate": rate_shocks, "grid": grid}

@@ -342,9 +342,12 @@ def extract(path) -> dict:
                 log[-1]["status"] = "확인필요"
                 log[-1]["alt"] = "액면 단위당 금액일 수 있음"
 
+    curve = _curves(lines, log)
+    found["_continuous"] = any(re.search(r"연\s*속\s*복\s*리", ln) for _, ln, _, _ in lines)
+    found["_curve"] = bool(curve)
     vals, notes = _assemble(found, log)
     opts = _options(found, lines, log)
-    return {"values": vals, "notes": notes, "opts": opts, "report": report, "log": log}
+    return {"values": vals, "notes": notes, "opts": opts, "report": report, "log": log, "curve": curve}
 
 
 def _fmt(v, kind):
@@ -387,7 +390,13 @@ def _assemble(f, log):
         notes["redemption_pct"] = "만기보장수익률로 계산"
     put("compounding", None, 4, "분기복리 가정")
     put("dividend_yield", f.get("dividend_yield"), 0.0)
-    put("rate_mode", None, "연복리", "기본값, 보고서 할인방식 확인")
+    v["rate_mode"] = "연속복리"
+    notes["rate_mode"] = "보고서에 연속복리 명시" if f.get("_continuous") else "연속복리 가정, 보고서 할인방식 확인"
+    v["use_curve"] = "Y" if f.get("_curve") else "N"
+    notes["use_curve"] = "PDF 금리표 인식" if f.get("_curve") else "금리표 미인식, 단일 수익률 적용(금리커브 시트 입력 시 Y)"
+    v["curve_type"], notes["curve_type"] = "만기수익률", "만기수익률로 보고 붓스트래핑, 현물이자율 표이면 변경"
+    v["rf_cpn_months"], notes["rf_cpn_months"] = 6, "국고채 6개월 가정"
+    v["risky_cpn_months"], notes["risky_cpn_months"] = 3, "회사채 3개월 가정"
     put("current_cp", f.get("current_cp"), f.get("initial_cp"), "최초 전환가격 적용")
     iss, mat = f.get("issue_date"), f.get("maturity_date")
     put("conv_start", f.get("conv_start"), iss + relativedelta(years=1) if iss else None, "발행일+1년 가정")
@@ -430,3 +439,59 @@ def _options(f, lines, log):
                     "status": "확인필요" if gen else "미기재",
                     "text": "시작일, 주기, 수익률로 일정 생성" if gen else "일정 미인식, 옵션일정 시트 직접 입력"})
     return opts
+
+
+# ---------------------------------------------------------------- 금리 표
+TENOR_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(M|Y|개월|년)(?![a-zA-Z가-힣])", re.I)
+NUM_RE = re.compile(r"(?<![\d.])(\d{1,2}\.\d{2,4})\s*%?")
+RF_LBL = re.compile(r"국\s*고|무\s*위\s*험|국\s*채")
+RK_LBL = re.compile(r"회\s*사\s*채|할\s*인|신\s*용|위\s*험\s*조\s*정|B{1,3}[+-]?|A{1,3}[+-0]?")
+
+
+def _tenor(num, unit):
+    x = float(num)
+    return x / 12 if unit.upper() in ("M", "개월") else x
+
+
+def _curves(lines, log):
+    """만기별 금리 표 인식. 가로형(헤더에 만기, 행에 국고채/회사채)과 세로형(행마다 만기, 국고채, 회사채)."""
+    rf, rk, src = {}, {}, None
+    for i, (pno, ln, _, _) in enumerate(lines):
+        ten = TENOR_RE.findall(ln)
+        if len(ten) >= 3:                      # 가로형 헤더
+            tenors = [_tenor(a, b) for a, b in ten]
+            for pno2, ln2, _, _ in lines[i + 1:i + 12]:
+                if pno2 != pno:
+                    break
+                vals = [float(x) for x in NUM_RE.findall(TENOR_RE.sub(" ", ln2))]
+                if len(vals) < len(tenors):
+                    continue
+                vals = [round(v / 100, 8) for v in vals[-len(tenors):]]
+                tgt = rf if RF_LBL.search(ln2) else rk if RK_LBL.search(ln2) else None
+                if tgt is not None and not tgt:
+                    tgt.update(zip(tenors, vals))
+                    src = src or (pno, ln + " / " + ln2)
+            if rf and rk:
+                break
+    if not (rf and rk):                         # 세로형
+        rows = []
+        for i, (pno, ln, _, _) in enumerate(lines):
+            m = TENOR_RE.match(ln.strip())
+            vals = [round(float(x) / 100, 8) for x in NUM_RE.findall(TENOR_RE.sub(" ", ln, count=1))]
+            if m and len(vals) >= 2:
+                rows.append((i, pno, _tenor(*m.groups()), vals[:2], ln))
+        if len(rows) >= 3:
+            hdr = " ".join(x[1] for x in lines[max(0, rows[0][0] - 3):rows[0][0]])
+            a, b = RF_LBL.search(hdr), RK_LBL.search(hdr)
+            rf_first = not (a and b) or a.start() < b.start()
+            rf = {t: v[0 if rf_first else 1] for _, _, t, v, _ in rows}
+            rk = {t: v[1 if rf_first else 0] for _, _, t, v, _ in rows}
+            src = (rows[0][1], rows[0][4])
+    if not (rf and rk):
+        log.append({"label": "금리커브", "value": None, "kind": "i", "status": "미기재",
+                    "text": "만기별 금리 표 미인식, 금리커브 시트 직접 입력"})
+        return None
+    ts = sorted(set(rf) | set(rk))
+    log.append({"label": "금리커브(만기 수)", "value": len(ts), "kind": "i", "page": src[0], "text": src[1],
+                "status": "확인필요", "alt": "만기수익률/현물이자율 구분과 이표주기 확인"})
+    return [(t, rf.get(t), rk.get(t)) for t in ts]

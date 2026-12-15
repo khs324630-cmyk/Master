@@ -40,9 +40,14 @@ FIELDS = [
     ("stock_price", "기초자산 주가", "n", 8_500, "원, 평가기준일 종가"),
     ("volatility", "변동성", "p", 0.45, "연율"),
     ("dividend_yield", "배당수익률", "p", 0.0, ""),
-    ("rf", "무위험이자율(rf)", "p", 0.028, "잔존만기 국고채"),
-    ("risky_rate", "위험할인율(YTM)", "p", 0.085, "신용등급 반영 회사채 수익률"),
-    ("rate_mode", "이자율 적용방식", "t", "연복리", "연복리 / 연속복리"),
+    ("rf", "무위험이자율(rf)", "p", 0.028, "커브 미사용 시 적용(잔존만기 국고채)"),
+    ("risky_rate", "위험할인율(YTM)", "p", 0.085, "커브 미사용 시 적용(신용등급 회사채)"),
+    ("rate_mode", "단일 수익률 복리방식", "t", "연속복리", "커브 미사용 또는 현물이자율 입력 시: 연복리 / 연속복리"),
+    ("할인율 커브", None),
+    ("use_curve", "금리커브 사용", "t", "Y", "Y=금리커브 시트 적용, N=단일 수익률"),
+    ("curve_type", "커브 금리 형태", "t", "만기수익률", "만기수익률(붓스트래핑) / 현물이자율"),
+    ("rf_cpn_months", "무위험 커브 이표주기(개월)", "i", 6, "국고채 6개월"),
+    ("risky_cpn_months", "위험할인 커브 이표주기(개월)", "i", 3, "회사채 3개월"),
     ("전환 및 리픽싱", None),
     ("initial_cp", "최초 전환가격", "n", 10_000, "원"),
     ("current_cp", "현재 전환가격", "n", 10_000, "원, 평가기준일 현재"),
@@ -126,7 +131,12 @@ def _opt_samples():
     return rows
 
 
-def make_template(path, values=None, opts=None, report=None, notes=None, log=None):
+SAMPLE_CURVE = [(0.25, 0.0255, 0.0720), (0.5, 0.0258, 0.0760), (0.75, 0.0260, 0.0790),
+                (1.0, 0.0262, 0.0820), (1.5, 0.0266, 0.0850), (2.0, 0.0270, 0.0880),
+                (2.5, 0.0273, 0.0900), (3.0, 0.0276, 0.0920), (5.0, 0.0290, 0.0960)]
+
+
+def make_template(path, values=None, opts=None, report=None, notes=None, log=None, curve=None):
     """values/opts/report를 주면 해당 값으로 채운다(PDF 추출 결과 등). 없으면 예시값."""
     wb = Workbook()
     ws = wb.active
@@ -158,6 +168,16 @@ def make_template(path, values=None, opts=None, report=None, notes=None, log=Non
         _cell(ws, 5 + i, 3, pr, RAT)
         _cell(ws, 5 + i, 4, y, PCT)
     _finish(ws, [18, 14, 18, 18])
+
+    ws = wb.create_sheet("금리커브")
+    _title(ws, "금리커브(평가기준일)", "만기수익률은 이표채 수익률로 보고 붓스트래핑, 현물이자율이면 그대로 적용")
+    _head(ws, 4, ["만기(년)", "무위험(국고채)", "위험할인(회사채)"])
+    rows = SAMPLE_CURVE if curve is None else curve
+    for i, (t, a, b) in enumerate(rows):
+        _cell(ws, 5 + i, 1, t, "0.00", align="center")
+        _cell(ws, 5 + i, 2, a, PCT)
+        _cell(ws, 5 + i, 3, b, PCT)
+    _finish(ws, [12, 18, 18])
 
     ws = wb.create_sheet("보고서결과")
     _title(ws, "평가보고서 결과(비교용)", "보유 액면총액 기준 금액 입력")
@@ -227,7 +247,22 @@ def read_input(path) -> CBInput:
     kw["dividend_yield"] = kw.get("dividend_yield") or 0.0
     kw["coupon_rate"] = kw.get("coupon_rate") or 0.0
     kw["call_ratio"] = 1.0 if kw.get("call_ratio") is None else kw["call_ratio"]
-    kw["rate_mode"] = kw.get("rate_mode") or "연복리"
+    kw["rate_mode"] = kw.get("rate_mode") or "연속복리"
+    kw["use_curve"] = str(kw.get("use_curve") or "N").upper().startswith("Y")
+    kw["curve_type"] = kw.get("curve_type") or "만기수익률"
+    kw["rf_cpn_months"] = kw.get("rf_cpn_months") or 6
+    kw["risky_cpn_months"] = kw.get("risky_cpn_months") or 3
+    kw["rf_curve"], kw["risky_curve"] = [], []
+    if "금리커브" in wb.sheetnames:
+        ws = wb["금리커브"]
+        for r in range(5, ws.max_row + 1):
+            t, a, b = (ws.cell(r, k).value for k in (1, 2, 3))
+            if t in (None, ""):
+                continue
+            if a not in (None, ""):
+                kw["rf_curve"].append((float(t), float(a)))
+            if b not in (None, ""):
+                kw["risky_curve"].append((float(t), float(b)))
     kw["refix_floor_pct"] = kw.get("refix_floor_pct") or 0.0
     kw["issue_price_pct"] = kw.get("issue_price_pct") or 1.0
 
@@ -309,8 +344,10 @@ def write_result(c: CBInput, path, log=None):
         ("잔존만기(년)", (c.maturity_date - c.valuation_date).days / 365, None, "0.0000", ""),
         ("기초자산 주가", c.stock_price, None, NUM, ""),
         ("변동성", c.volatility, None, PCT, ""),
-        ("무위험이자율(rf)", c.rf, None, PCT, ""),
-        ("위험할인율(YTM)", c.risky_rate, None, PCT, ""),
+        ("할인율 적용", "금리커브" if c.use_curve and c.rf_curve and c.risky_curve else "단일 수익률", None, None,
+         ("만기수익률 붓스트래핑" if c.curve_type == "만기수익률" else "현물이자율 입력") if c.use_curve else c.rate_mode),
+        ("무위험 현물이자율(만기, 연속)", float(tp.curves[0].zero(tp.n * tp.dt)), None, "0.0000%", "할인율커브 시트 참조"),
+        ("위험할인 현물이자율(만기, 연속)", float(tp.curves[1].zero(tp.n * tp.dt)), None, "0.0000%", ""),
         ("배당수익률", c.dividend_yield, None, PCT, ""),
         ("표면이자율", c.coupon_rate, None, PCT, ""),
         ("만기보장수익률", c.guaranteed_yield, None, PCT, ""),
@@ -321,9 +358,10 @@ def write_result(c: CBInput, path, log=None):
         ("노드 간격(dt, 년)", tp.dt, None, "0.000000", ""),
         ("주가상승계수(u)", tp.u, tp.u_calc, RAT, "보고서 값 사용" if c.use_report_tree else "CRR"),
         ("주가하락계수(d)", tp.d, tp.d_calc, RAT, ""),
-        ("위험중립확률(p)", tp.p, tp.p_calc, RAT, ""),
-        ("주가하락확률(1-p)", 1 - tp.p, 1 - tp.p_calc, RAT, ""),
-        ("이자율 적용방식", c.rate_mode, None, None, ""),
+        ("위험중립확률(p, 첫 구간)", tp.p, tp.p_calc, RAT, "구간별 포워드이자율로 매 구간 재계산"),
+        ("주가하락확률(1-p, 첫 구간)", 1 - tp.p, 1 - tp.p_calc, RAT, ""),
+        ("위험중립확률 범위", f"{tp.p_arr.min():.6f} ~ {tp.p_arr.max():.6f}", None, None, "할인율커브 시트 참조"),
+        ("할인 방식", "연속복리", None, None, "구간 할인계수 = EXP(-포워드이자율 x dt)"),
         ("전환가격 상태 수", out["K"], None, "#,##0", "리픽싱 경로 상태"),
     ]
     for i, (k, v, v2, f, note) in enumerate(trows):
@@ -338,22 +376,25 @@ def write_result(c: CBInput, path, log=None):
 
     # 3. 현금흐름(주채무)
     ws = wb.create_sheet("주채무가치")
-    _title(ws, "주채무가치 계산", "옵션을 제외한 사채 현금흐름을 위험할인율로 할인")
-    _head(ws, 4, ["일자", "구분", "현금흐름", "기간(년)", "할인계수", "현재가치"])
+    _title(ws, "주채무가치 계산", "옵션을 제외한 사채 현금흐름을 위험할인 커브 현물이자율(연속복리)로 할인, 할인계수 = EXP(-현물이자율 x 기간)")
+    _head(ws, 4, ["일자", "구분", "현금흐름", "기간(년)", "현물이자율", "할인계수", "현재가치"])
     r = 5
     for row in cf:
         _cell(ws, r, 1, row["일자"], DATE, align="center")
         _cell(ws, r, 2, row["구분"])
         _cell(ws, r, 3, round(row["금액"]), NUM)
-        _cell(ws, r, 4, round(row["기간(년)"], 6), "0.0000")
-        _cell(ws, r, 5, round(row["할인계수"], 8), RAT)
-        _cell(ws, r, 6, f"=C{r}*E{r}", NUM)
+        _cell(ws, r, 4, round(row["기간(년)"], 8), "0.0000")
+        _cell(ws, r, 5, round(row["현물이자율"], 10), "0.0000%")
+        _cell(ws, r, 6, f"=EXP(-E{r}*D{r})", RAT)
+        _cell(ws, r, 7, f"=C{r}*F{r}", NUM)
         r += 1
     _cell(ws, r, 1, "합계", bold=True, fill=SUM_FILL, size=9)
-    for col in range(2, 6):
+    for col in range(2, 7):
         _cell(ws, r, col, f"=SUM(C5:C{r-1})" if col == 3 else None, NUM, True, SUM_FILL)
-    _cell(ws, r, 6, f"=SUM(F5:F{r-1})", NUM, True, SUM_FILL)
-    _finish(ws, [14, 12, 18, 10, 12, 18])
+    _cell(ws, r, 7, f"=SUM(G5:G{r-1})", NUM, True, SUM_FILL)
+    _finish(ws, [14, 12, 18, 10, 12, 12, 18])
+
+    write_curves(wb, c, tp)
 
     # 4. 일정
     ws = wb.create_sheet("옵션일정")
@@ -389,10 +430,10 @@ def write_result(c: CBInput, path, log=None):
     # 5. 민감도
     sen = sensitivity(c)
     ws = wb.create_sheet("민감도")
-    _title(ws, "복합금융상품가치 민감도", "행: 위험할인율 변동, 열: 변동성 변동 (CRR 트리 기준)")
+    _title(ws, "복합금융상품가치 민감도", "행: 위험할인 커브 평행이동, 열: 변동성 변동 (CRR 트리 기준)")
     _head(ws, 4, ["할인율 \\ 변동성"] + [f"{c.volatility + v:.1%}" for v in sen["vol"]])
     for i, (dr, row) in enumerate(zip(sen["rate"], sen["grid"])):
-        _cell(ws, 5 + i, 1, f"{c.risky_rate + dr:.2%}", align="center")
+        _cell(ws, 5 + i, 1, f"{dr * 100:+.2f}%p" if dr else "기준", align="center")
         for j, v in enumerate(row):
             base = sen["rate"][i] == 0 and sen["vol"][j] == 0
             _cell(ws, 5 + i, 2 + j, round(v), NUM, base, SUM_FILL if base else None)
@@ -486,3 +527,58 @@ def write_trees(wb, c: CBInput, thr=1e-6):
         ws.freeze_panes = "B8"
         _finish(ws, [10] + [13] * len(steps), landscape=True)
         ws.page_setup.fitToHeight = 0
+
+
+# ---------------------------------------------------------------- 할인율 커브
+def write_curves(wb, c: CBInput, tp):
+    from dateutil.relativedelta import relativedelta
+    rf, rk = tp.curves
+    ws = wb.create_sheet("할인율커브")
+    _title(ws, "할인율 커브: 붓스트래핑, 현물이자율, 포워드이자율(연속복리)",
+           "현물이자율 z = -LN(할인계수)/t, 포워드이자율 f(t1,t2) = (z2 x t2 - z1 x t1)/(t2 - t1)")
+    r = 4
+    for cv, cpn in ((rf, c.rf_cpn_months), (rk, c.risky_cpn_months)):
+        ws.cell(r, 1, f"{cv.name} 커브" + (f" 붓스트래핑(이표주기 {cpn}개월)" if cv.src else "")).font = _font(9, True)
+        r += 1
+        _head(ws, r, ["만기(년)", "만기수익률", "할인계수", "현물이자율(연속)", "구분"])
+        r += 1
+        rows = cv.src or [(t, None, float(cv.df(t)), z, "단일 수익률") for t, z in zip(cv.t, cv.z)]
+        for t, y, df, z, tag in rows:
+            _cell(ws, r, 1, round(t, 4), "0.00", align="center")
+            _cell(ws, r, 2, y, "0.0000%")
+            _cell(ws, r, 3, df, "0.00000000")
+            _cell(ws, r, 4, f"=-LN(C{r})/A{r}", "0.0000%")
+            _cell(ws, r, 5, tag, align="center")
+            r += 1
+        r += 1
+
+    # 월별 포워드이자율과 위험중립확률(트리 구간 평균)
+    ws.cell(r, 1, "기간별 포워드이자율 및 위험중립확률(월 단위 요약, 트리는 노드 구간마다 적용)").font = _font(9, True)
+    r += 1
+    _head(ws, r, ["시작일", "종료일", "시작(년)", "종료(년)", "무위험 포워드", "위험할인 포워드",
+                  "무위험 할인계수", "위험할인 할인계수", "위험중립확률(p)"])
+    r += 1
+    r0, k, T = r, 0, tp.n * tp.dt
+    while True:
+        d1 = c.valuation_date + relativedelta(months=k)
+        d2 = min(c.valuation_date + relativedelta(months=k + 1), c.maturity_date)
+        if d1 >= c.maturity_date:
+            break
+        t1, t2 = (d1 - c.valuation_date).days / 365, min((d2 - c.valuation_date).days / 365, T)
+        i1, i2 = int(round(t1 / tp.dt)), max(int(round(t2 / tp.dt)), int(round(t1 / tp.dt)) + 1)
+        _cell(ws, r, 1, d1, DATE, align="center")
+        _cell(ws, r, 2, d2, DATE, align="center")
+        _cell(ws, r, 3, round(t1, 6), "0.0000")
+        _cell(ws, r, 4, round(t2, 6), "0.0000")
+        _cell(ws, r, 5, float(rf.fwd(t1, t2)), "0.0000%")
+        _cell(ws, r, 6, float(rk.fwd(t1, t2)), "0.0000%")
+        _cell(ws, r, 7, f"=EXP(-E{r}*(D{r}-C{r}))", "0.00000000")
+        _cell(ws, r, 8, f"=EXP(-F{r}*(D{r}-C{r}))", "0.00000000")
+        _cell(ws, r, 9, float(tp.p_arr[i1:i2].mean()), RAT)
+        r += 1
+        k += 1
+    _cell(ws, r, 1, "누적", bold=True, fill=SUM_FILL, size=9)
+    for col in range(2, 10):
+        v = {7: f"=PRODUCT(G{r0}:G{r-1})", 8: f"=PRODUCT(H{r0}:H{r-1})"}.get(col)
+        _cell(ws, r, col, v, "0.00000000", True, SUM_FILL)
+    _finish(ws, [12, 12, 10, 10, 14, 14, 14, 14, 14], landscape=True)
