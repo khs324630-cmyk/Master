@@ -4,10 +4,22 @@
 
 ## 사용법
 ```
-pip install openpyxl numpy python-dateutil
-python -m cb_valuation template 입력.xlsx        # 입력 템플릿(예시값 포함) 생성
-python -m cb_valuation run 입력.xlsx 결과.xlsx    # 평가 실행
+pip install openpyxl numpy python-dateutil pdfplumber
+python -m cb_valuation template 입력.xlsx              # 입력 템플릿(예시값 포함) 생성
+python -m cb_valuation pdf 보고서.pdf 입력.xlsx          # 보고서 PDF에서 조건 추출, 입력 파일 생성
+python -m cb_valuation run 입력.xlsx 결과.xlsx           # 평가 실행
+python -m cb_valuation auto 보고서.pdf 결과.xlsx         # 추출부터 평가까지 한 번에(결과_입력.xlsx 함께 저장)
 ```
+
+권장 순서: `pdf`로 입력 파일 생성, PDF추출내역 시트에서 확인필요, 미인식 항목을 보고서와 대조해 입력 시트 수정, `run` 실행.
+
+## PDF 추출
+- 텍스트 PDF만 지원(스캔 이미지 PDF는 OCR 후 사용)
+- 표 구조(테두리 있는 표)를 먼저 읽고, 없으면 본문 줄에서 항목명 키워드 뒤 또는 인접 줄의 값을 찾는다. 셀 안 줄바꿈으로 항목명과 값이 갈라진 경우도 인식
+- 추출 항목: 평가기준일, 발행일, 만기일, 권면총액, 표면이자율, 이자지급주기, 만기보장수익률, 만기상환율, 주가, 변동성, 배당수익률, rf, 위험할인율, 최초/조정 후 전환가액, 전환청구기간, 리픽싱 하한과 주기, u, d, p, 조기상환 일정표 또는 시작일, 주기, YTP, 매도청구 기간, 주기, YTC, 행사한도, 보고서 평가결과(단위: 천원, 백만원 자동 환산, 괄호 음수)
+- PDF추출내역 시트: 항목별 추출값, 상태(인식, 확인필요: 후보 값이 여러 개, 미인식, 미기재: 선택 항목), 페이지, 보고서 원문, 다른 후보
+- 입력 시트 비고에 PDF 추출 또는 기본값 가정 내용을 표시
+- 키워드는 `pdf_extract.py`의 SPEC, REPORT_SPEC에서 추가 가능
 
 ## 입력 (입력.xlsx)
 - 입력 시트: 평가기준일, 발행일, 만기일, 보유 액면, 표면이자율, 만기보장수익률(또는 만기상환율), 주가, 변동성, rf, 위험할인율(YTM), 최초/현재 전환가격, 전환청구기간, 리픽싱 하한, 리픽싱 주기, 연간 노드 수, 보고서 u, d, p(선택), 매도청구권 행사비율

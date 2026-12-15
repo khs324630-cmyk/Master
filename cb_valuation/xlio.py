@@ -123,7 +123,8 @@ def _opt_samples():
     return rows
 
 
-def make_template(path):
+def make_template(path, values=None, opts=None, report=None, notes=None, log=None):
+    """values/opts/report를 주면 해당 값으로 채운다(PDF 추출 결과 등). 없으면 예시값."""
     wb = Workbook()
     ws = wb.active
     ws.title = "입력"
@@ -135,17 +136,20 @@ def make_template(path):
             grp = f[0]
             continue
         key, label, kind, val, note = f
+        if values is not None:
+            val = values.get(key)
+            note = (notes or {}).get(key, note)
         _cell(ws, r, 1, grp)
         _cell(ws, r, 2, label)
         _cell(ws, r, 3, val, _fmt(kind), align="right" if kind != "t" else "left")
         _cell(ws, r, 4, note)
         r += 1
-    _finish(ws, [16, 30, 40, 30])
+    _finish(ws, [16, 30, 40, 40])
 
     ws = wb.create_sheet("옵션일정")
     _title(ws, "조기상환청구권 및 매도청구권 일정", "상환율을 입력하면 우선 적용, 비우면 수익률(보장수익률 복리방식)로 계산")
     _head(ws, 4, ["구분", "행사일", "상환율(액면 대비)", "수익률(YTP, YTC)"])
-    for i, (k, d, pr, y) in enumerate(_opt_samples()):
+    for i, (k, d, pr, y) in enumerate(_opt_samples() if opts is None else opts):
         _cell(ws, 5 + i, 1, k)
         _cell(ws, 5 + i, 2, d, DATE, align="center")
         _cell(ws, 5 + i, 3, pr, RAT)
@@ -157,9 +161,34 @@ def make_template(path):
     _head(ws, 4, ["항목", "보고서 금액"])
     for i, k in enumerate(REPORT_ITEMS):
         _cell(ws, 5 + i, 1, k)
-        _cell(ws, 5 + i, 2, None, NUM)
+        _cell(ws, 5 + i, 2, (report or {}).get(k), NUM)
     _finish(ws, [28, 20])
+    if log:
+        write_log(wb, log)
     wb.save(path)
+
+
+def write_log(wb, log):
+    """PDF 추출 근거 시트."""
+    ws = wb.create_sheet("PDF추출내역")
+    _title(ws, "평가보고서 PDF 추출 내역", "상태가 미인식, 확인필요인 항목은 보고서 원문을 확인하여 입력 시트를 수정")
+    _head(ws, 4, ["항목", "추출값", "상태", "페이지", "보고서 원문", "다른 후보"])
+    for i, e in enumerate(log):
+        r = 5 + i
+        v = e["value"]
+        if isinstance(v, float) and abs(v) < 10:
+            fmt = PCT if e.get("kind") == "p" else RAT
+        elif isinstance(v, date):
+            fmt = DATE
+        else:
+            fmt = NUM
+        _cell(ws, r, 1, e["label"])
+        _cell(ws, r, 2, v, fmt, align="right")
+        _cell(ws, r, 3, e["status"], align="center")
+        _cell(ws, r, 4, e.get("page"), "0", align="center")
+        _cell(ws, r, 5, e.get("text"))
+        _cell(ws, r, 6, e.get("alt"))
+    _finish(ws, [28, 16, 10, 8, 60, 30], landscape=True)
 
 
 # ---------------------------------------------------------------- 읽기
@@ -215,7 +244,7 @@ def read_input(path) -> CBInput:
 
 
 # ---------------------------------------------------------------- 결과
-def write_result(c: CBInput, path):
+def write_result(c: CBInput, path, log=None):
     out = valuate(c)
     res, tp, cf = out["res"], out["tp"], out["cf"]
     wb = Workbook()
@@ -365,6 +394,8 @@ def write_result(c: CBInput, path):
             _cell(ws, 5 + i, 2 + j, round(v), NUM, base, SUM_FILL if base else None)
     _finish(ws, [16] + [16] * len(sen["vol"]), landscape=True)
 
+    if log:
+        write_log(wb, log)
     for w in wb.worksheets:
         w.sheet_view.showGridLines = False
     wb.save(path)
