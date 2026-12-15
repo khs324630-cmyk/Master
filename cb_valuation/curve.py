@@ -55,6 +55,40 @@ class Curve:
             rows.append((t, y, df, zs[-1], tag))
         return cls(ts, zs, name, sorted(rows))
 
+    @classmethod
+    def bootstrap_logdf(cls, tenors, par, cpn_months=3, name=""):
+        """KAP 방식: 테너 사이 이표일의 ln(할인계수)를 직선으로 두고(포워드 일정) 테너마다 액면가 조건을 풀어 붓스트래핑.
+        결과는 월 단위 현물이자율(연속복리) 점으로 저장, 그 사이는 현물이자율 선형보간."""
+        tenors = np.asarray(tenors, float)
+        par = np.asarray(par, float)
+        h = cpn_months / 12
+        known_t, known_l = [0.0], [0.0]          # (시간, ln DF)
+        rows = []
+
+        def lndf(t, tk=None, xk=None):
+            ts, ls = known_t + ([tk] if tk else []), known_l + ([xk] if tk else [])
+            return np.interp(t, ts, ls)
+
+        for T, y in zip(tenors, par):
+            grid = np.arange(1, int(round(T / h)) + 1) * h
+            if T < h - 1e-9:
+                x = -math.log(1 + y * T)
+            else:
+                f = lambda x: sum(y * h * math.exp(lndf(t, T, x)) for t in grid) + math.exp(x) - 1
+                lo, hi = -5.0, 0.0
+                for _ in range(200):           # 이분법(가격은 x에 단조)
+                    mid = (lo + hi) / 2
+                    lo, hi = (mid, hi) if f(mid) < 0 else (lo, mid)
+                x = (lo + hi) / 2
+            known_t.append(float(T))
+            known_l.append(x)
+            rows.append((float(T), float(y), math.exp(x), -x / T, "입력"))
+        months = np.arange(1, int(round(tenors.max() * 12)) + 1) / 12
+        z = [-float(np.interp(t, known_t, known_l)) / t for t in months]
+        src = rows + [(float(t), None, math.exp(-zz * t), zz, "보간") for t, zz in zip(months, z)
+                      if not np.isclose(tenors, t).any()]
+        return cls(months, z, name, sorted(src))
+
     # ---------------------------------------------------------- 조회
     def zero(self, t):
         return np.interp(t, self.t, self.z)

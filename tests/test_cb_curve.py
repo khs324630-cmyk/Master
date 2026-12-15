@@ -32,3 +32,15 @@ def test_step_forwards_chain_to_spot_discount():
 def test_flat_annual_converts_to_continuous():
     cv = Curve.flat(0.05, "연복리")
     assert abs(cv.df(2) - 1.05 ** -2) < 1e-12
+
+
+def test_logdf_bootstrap_reprices_par_and_is_flat_forward_between_tenors():
+    cv = Curve.bootstrap_logdf(T, Y, cpn_months=3)
+    h = 0.25
+    for t, y in zip(T, Y):
+        grid = np.arange(1, round(t / h) + 1) * h
+        price = sum(y * h * cv.df(x) for x in grid) + cv.df(grid[-1])
+        assert abs(price - 1) < 1e-9
+    # 1Y~1.5Y 사이 월별 포워드는 일정
+    f = [cv.fwd(a / 12, (a + 1) / 12) for a in range(12, 18)]
+    assert max(f) - min(f) < 1e-9

@@ -3,6 +3,8 @@
   python -m cb_valuation pdf 보고서.pdf 입력.xlsx          보고서 PDF에서 조건 추출 후 입력 파일 생성(검토용)
   python -m cb_valuation run 입력.xlsx 결과.xlsx           평가 실행
   python -m cb_valuation auto 보고서.pdf 결과.xlsx         PDF 추출부터 평가까지 한 번에
+  python -m cb_valuation compare 입력.xlsx 외부트리.xlsx 결과.xlsx
+                                                    평가 + 평가기관 트리(전체/지분/부채가치 등) 노드 대조, 정합성 점검
 """
 import sys
 from pathlib import Path
@@ -21,8 +23,8 @@ def _extract(pdf, xlsx):
     return ex
 
 
-def _run(inp, out, log=None):
-    res = write_result(read_input(inp), out, log)
+def _run(inp, out, log=None, ext=None):
+    res = write_result(read_input(inp), out, log, ext)
     for k, v in res["res"].items():
         print(f"{k:<24}{v:>22,.0f}")
     print(f"결과 저장: {out}")
@@ -44,6 +46,8 @@ def main(argv):
             log = [{"label": r[0], "value": r[1], "status": r[2], "page": r[3], "text": r[4], "alt": r[5]}
                    for r in ws.iter_rows(min_row=5, values_only=True) if r[0]]
         _run(argv[1], argv[2], log)
+    elif cmd == "compare" and len(argv) >= 4:
+        _run(argv[1], argv[3], None, argv[2])
     elif cmd == "auto" and len(argv) >= 3:
         inp = str(Path(argv[2]).with_name(Path(argv[2]).stem + "_입력.xlsx"))
         ex = _extract(argv[1], inp)

@@ -397,6 +397,7 @@ def _assemble(f, log):
     v["curve_type"], notes["curve_type"] = "만기수익률", "만기수익률로 보고 붓스트래핑, 현물이자율 표이면 변경"
     v["rf_cpn_months"], notes["rf_cpn_months"] = 6, "국고채 6개월 가정"
     v["risky_cpn_months"], notes["risky_cpn_months"] = 3, "회사채 3개월 가정"
+    v["bootstrap_method"], notes["bootstrap_method"] = "logDF선형", "테너 사이 포워드 일정 가정"
     put("current_cp", f.get("current_cp"), f.get("initial_cp"), "최초 전환가격 적용")
     iss, mat = f.get("issue_date"), f.get("maturity_date")
     put("conv_start", f.get("conv_start"), iss + relativedelta(years=1) if iss else None, "발행일+1년 가정")
@@ -409,7 +410,7 @@ def _assemble(f, log):
     has_tree = f.get("u_report") and f.get("d_report")
     v["use_report_tree"] = "Y" if has_tree else "N"
     notes["use_report_tree"] = "보고서 u,d 인식" if has_tree else "u,d 미인식, 변동성으로 계산"
-    v["tree_output"], v["tree_months"] = "Y", 1
+    v["tree_output"], v["equity_rate"], v["refix_method"], v["put_coupon"] = "Y", "커브 포워드", "경로의존", "Y"
     put("call_ratio", f.get("call_ratio"), 1.0 if f.get("call_start") else 0.0)
     return v, notes
 

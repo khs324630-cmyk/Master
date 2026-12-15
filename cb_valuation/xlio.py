@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import date, datetime
 
 import numpy as np
+from dateutil.relativedelta import relativedelta
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
@@ -33,6 +34,8 @@ FIELDS = [
     ("사채조건", None),
     ("coupon_rate", "표면이자율", "p", 0.0, ""),
     ("coupon_freq", "연 이자지급횟수", "i", 4, "0=무이표"),
+    ("coupon_anchor", "이자지급 기준일", "d", None, "비우면 발행일부터 주기마다"),
+    ("put_coupon", "조기상환일 이자 수령", "t", "Y", "조기상환일과 이자지급일이 겹칠 때 Y=이자 지급, N=미지급"),
     ("guaranteed_yield", "만기보장수익률", "p", 0.03, ""),
     ("redemption_pct", "만기상환율(액면 대비)", "r", None, "비우면 만기보장수익률로 계산"),
     ("compounding", "보장수익률 연 복리횟수", "i", 4, "분기복리=4"),
@@ -48,6 +51,7 @@ FIELDS = [
     ("curve_type", "커브 금리 형태", "t", "만기수익률", "만기수익률(붓스트래핑) / 현물이자율"),
     ("rf_cpn_months", "무위험 커브 이표주기(개월)", "i", 6, "국고채 6개월"),
     ("risky_cpn_months", "위험할인 커브 이표주기(개월)", "i", 3, "회사채 3개월"),
+    ("bootstrap_method", "붓스트래핑 보간", "t", "logDF선형", "logDF선형(테너 사이 포워드 일정) / 수익률선형"),
     ("전환 및 리픽싱", None),
     ("initial_cp", "최초 전환가격", "n", 10_000, "원"),
     ("current_cp", "현재 전환가격", "n", 10_000, "원, 평가기준일 현재"),
@@ -63,7 +67,8 @@ FIELDS = [
     ("d_report", "주가하락계수(d, 보고서)", "r", None, ""),
     ("p_report", "위험중립확률(p, 보고서)", "r", None, "비우면 u,d,rf로 계산"),
     ("tree_output", "트리 출력", "t", "Y", "Y/N"),
-    ("tree_months", "트리 출력 간격(개월)", "i", 1, "0=모든 노드(200노드 이하일 때)"),
+    ("equity_rate", "자본요소 할인 및 p 산정", "t", "커브 포워드", "커브 포워드 / 단일 rf(무위험이자율 칸 값)"),
+    ("refix_method", "리픽싱 반영 방식", "t", "경로의존", "경로의존 / 노드주가(노드 주가로 단순 조정)"),
     ("매도청구권", None),
     ("call_ratio", "매도청구권 행사비율(액면 대비)", "p", 0.30, "옵션일정 시트에 일자 입력"),
 ]
@@ -244,12 +249,16 @@ def read_input(path) -> CBInput:
         kw[key] = v
     kw["use_report_tree"] = str(kw.get("use_report_tree") or "N").upper().startswith("Y")
     kw["tree_output"] = str(kw.get("tree_output") or "Y").upper().startswith("Y")
+    kw["equity_rate"] = kw.get("equity_rate") or "커브 포워드"
+    kw["put_coupon"] = not str(kw.get("put_coupon") or "Y").upper().startswith("N")
+    kw["refix_method"] = kw.get("refix_method") or "경로의존"
     kw["dividend_yield"] = kw.get("dividend_yield") or 0.0
     kw["coupon_rate"] = kw.get("coupon_rate") or 0.0
     kw["call_ratio"] = 1.0 if kw.get("call_ratio") is None else kw["call_ratio"]
     kw["rate_mode"] = kw.get("rate_mode") or "연속복리"
     kw["use_curve"] = str(kw.get("use_curve") or "N").upper().startswith("Y")
     kw["curve_type"] = kw.get("curve_type") or "만기수익률"
+    kw["bootstrap_method"] = kw.get("bootstrap_method") or "logDF선형"
     kw["rf_cpn_months"] = kw.get("rf_cpn_months") or 6
     kw["risky_cpn_months"] = kw.get("risky_cpn_months") or 3
     kw["rf_curve"], kw["risky_curve"] = [], []
@@ -283,7 +292,7 @@ def read_input(path) -> CBInput:
 
 
 # ---------------------------------------------------------------- 결과
-def write_result(c: CBInput, path, log=None):
+def write_result(c: CBInput, path, log=None, ext=None):
     out = valuate(c)
     res, tp, cf = out["res"], out["tp"], out["cf"]
     wb = Workbook()
@@ -296,31 +305,34 @@ def write_result(c: CBInput, path, log=None):
     rows = [("주채무가치", 1), ("상환가치(조기상환청구권)", 1), ("전환가치(전환권)", 1),
             ("매도청구권가치", 1), ("복합금융상품가치", 2)]
     r = 5
+    small = c.face < 1e6                      # 액면 10,000원 기준 등 단위 금액이면 소수 둘째 자리
+    NUMX = NUM2 if small else NUM
+    rnd = (lambda v: round(v, 2)) if small else round
     for k, lvl in rows:
         fill = SUM_FILL if lvl == 2 else None
         _cell(ws, r, 1, k, bold=lvl == 2, fill=fill, size=9 if lvl == 2 else 8)
-        _cell(ws, r, 2, round(res[k]) if lvl == 1 else f"=SUM(B5:B{r-1})", NUM, lvl == 2, fill)
+        _cell(ws, r, 2, rnd(res[k]) if lvl == 1 else f"=SUM(B5:B{r-1})", NUMX, lvl == 2, fill)
         _cell(ws, r, 3, f"=B{r}/{c.face}", PCT, lvl == 2, fill)
         rv = c.report.get(k)
         if lvl == 2:
-            _cell(ws, r, 4, f"=SUM(D5:D{r-1})" if rv is None and c.report else rv, NUM, True, fill)
+            _cell(ws, r, 4, f"=SUM(D5:D{r-1})" if rv is None and c.report else rv, NUMX, True, fill)
         else:
-            _cell(ws, r, 4, rv, NUM)
-        _cell(ws, r, 5, f'=IF(D{r}="","",B{r}-D{r})', NUM, lvl == 2, fill)
+            _cell(ws, r, 4, rv, NUMX)
+        _cell(ws, r, 5, f'=IF(D{r}="","",B{r}-D{r})', NUMX, lvl == 2, fill)
         _cell(ws, r, 6, f'=IF(OR(D{r}="",D{r}=0),"",E{r}/D{r})', PCT, lvl == 2, fill)
         r += 1
     r += 1
     _head(ws, r, ["참고 지표", "금액"])
-    ref = [("부채요소(TF)", res["부채요소(TF)"], NUM), ("자본요소(TF)", res["자본요소(TF)"], NUM),
-           ("리픽싱 효과(복합금융상품가치에 포함)", res["리픽싱 효과"], NUM),
-           ("주채무가치(트리 계산, 검증용)", res["주채무가치(트리)"], NUM),
-           ("패리티(현재 주가 기준 전환가치)", res["패리티(현재 전환가치)"], NUM),
-           ("전환가능주식수", res["전환가능주식수"], NUM),
-           ("만기상환금액", res["만기상환금액"], NUM)]
+    ref = [("부채요소(TF)", res["부채요소(TF)"], NUMX), ("자본요소(TF)", res["자본요소(TF)"], NUMX),
+           ("리픽싱 효과(복합금융상품가치에 포함)", res["리픽싱 효과"], NUMX),
+           ("주채무가치(트리 계산, 검증용)", res["주채무가치(트리)"], NUMX),
+           ("패리티(현재 주가 기준 전환가치)", res["패리티(현재 전환가치)"], NUMX),
+           ("전환가능주식수", res["전환가능주식수"], NUM2),
+           ("만기상환금액", res["만기상환금액"], NUMX)]
     for k, v, f in ref:
         r += 1
         _cell(ws, r, 1, k)
-        _cell(ws, r, 2, round(v), f)
+        _cell(ws, r, 2, round(v, 2), f)
     r += 2
     notes = [
         "평가모형: Tsiveriotis-Fernandes 이항모형(부채요소는 위험할인율, 자본요소는 무위험이자율로 할인)",
@@ -439,6 +451,9 @@ def write_result(c: CBInput, path, log=None):
             _cell(ws, 5 + i, 2 + j, round(v), NUM, base, SUM_FILL if base else None)
     _finish(ws, [16] + [16] * len(sen["vol"]), landscape=True)
 
+    write_bond_schedule(wb, c)
+    if ext:
+        write_compare(wb, c, ext)
     if c.tree_output:
         write_trees(wb, c)
     if log:
@@ -451,32 +466,22 @@ def write_result(c: CBInput, path, log=None):
 
 # ---------------------------------------------------------------- 트리
 TREES = [
-    ("트리_주가", "주가", "S", NUM, "노드별 기초자산 주가"),
-    ("트리_전환가격", "전환가격", "cp", NUM, "리픽싱 반영 전환가격(경로 가중평균)"),
-    ("트리_전환가치", "전환가치", "conv", NUM, "전환주식수 x 주가"),
-    ("트리_상환가치", "상환가치", "put", NUM, "조기상환일 상환금액, 만기일 만기상환금액"),
-    ("트리_주채무가치", "주채무가치", "bond", NUM, "옵션 제외 사채 현금흐름의 위험할인율 현재가치"),
-    ("트리_보유가치", "보유가치", "hold", NUM, "다음 노드 가치의 할인액(부채요소는 위험할인율, 자본요소는 rf)"),
-    ("트리_복합금융상품", "복합금융상품가치", "V", NUM, "max(보유가치, 전환가치, 상환가치), 매도청구 반영"),
-    ("트리_부채요소", "부채요소(TF)", "B", NUM, "현금으로 회수되는 부분"),
-    ("트리_자본요소", "자본요소(TF)", "E", NUM, "주식으로 회수되는 부분"),
+    ("트리_주가", "주가", "S", NUM2, "노드별 기초자산 주가"),
+    ("트리_전환가격", "전환가격", "cp", NUM2, "노드별 적용 전환가격(리픽싱 반영)"),
+    ("트리_전환가치", "전환가치", "conv", NUM2, "전환주식수 x 주가"),
+    ("트리_보유가치", "보유가치", "hold", NUM2, "다음 시점 두 노드 가치의 할인액(부채요소는 위험할인, 자본요소는 무위험)"),
+    ("트리_전체가치", "전체가치(복합금융상품)", "V", NUM2, "max(보유가치, 전환가치, 상환가치), 매도청구 반영"),
+    ("트리_지분가치", "지분가치(자본요소)", "E", NUM2, "주식으로 회수되는 부분"),
+    ("트리_부채가치", "부채가치(부채요소)", "B", NUM2, "현금으로 회수되는 부분"),
     ("트리_행사판단", "행사판단", "code", None, "노드별 보유자 의사결정"),
-    ("트리_노드확률", "노드확률", "prob", "0.0000%", "위험중립 도달확률"),
 ]
 
 
-def write_trees(wb, c: CBInput, thr=1e-6):
+def write_trees(wb, c: CBInput):
+    """KAP 배치: 열 = 시점(0 ~ 만기, 모든 노드), 행 = 하락 횟수(맨 위가 전부 상승). 만기부터 역산한 값."""
     from .engine import CODE_NAME, build_trees
     tr = build_trees(c)
-    nodes, tp = tr["nodes"], tr["tp"]
-    steps = sorted(nodes)
-    # 표시 수준(상승횟수-하락횟수): 도달확률이 thr 이상인 범위
-    lo, hi = 0, 0
-    for i in steps:
-        L = 2 * np.arange(i + 1) - i
-        ok = L[nodes[i]["prob"] >= thr]
-        lo, hi = min(lo, ok.min()), max(hi, ok.max())
-    levels = list(range(hi, lo - 1, -1))
+    nodes, tp, n = tr["nodes"], tr["tp"], tr["tp"].n
     ev = {}
     for i in tr["steps"]["put"]:
         ev[i] = ev.get(i, "") + "조기상환 "
@@ -484,49 +489,70 @@ def write_trees(wb, c: CBInput, thr=1e-6):
         ev[i] = ev.get(i, "") + "매도청구 "
     for i in tr["steps"]["refix"]:
         ev[i] = ev.get(i, "") + "리픽싱 "
-    ev[tp.n] = ev.get(tp.n, "") + "만기"
-
+    for i in tr["steps"]["coupon"]:
+        ev[i] = ev.get(i, "") + "이자 "
+    s0, s1 = tr["steps"]["conv"]
+    ev[s1] = ev.get(s1, "") + "전환종료 "
+    ev[n] = ev.get(n, "") + "만기"
+    f8 = _font(8)
     for sheet, label, key, fmt, desc in TREES:
+        if key == "cp" and c.refix_months <= 0:
+            continue
         ws = wb.create_sheet(sheet)
-        _title(ws, f"{label} 트리", f"{desc}. 노드 {tp.n:,}개 중 {len(steps)}개 시점 표시, 행은 주가수준(상승-하락 횟수), "
-                                    f"도달확률 {thr:.0e} 미만 노드 생략")
-        _head(ws, 4, ["구분"] + [nodes[i]["date"] for i in steps])
-        for j in range(len(steps)):
-            ws.cell(4, 2 + j).number_format = DATE
-        _cell(ws, 5, 1, "노드", bold=True, align="center")
-        _cell(ws, 6, 1, "기간(년)", bold=True, align="center")
-        _cell(ws, 7, 1, "이벤트", bold=True, align="center")
-        for j, i in enumerate(steps):
-            _cell(ws, 5, 2 + j, i, "#,##0", align="center")
-            _cell(ws, 6, 2 + j, round(i * tp.dt, 4), "0.0000", align="center")
-            _cell(ws, 7, 2 + j, ev.get(i, "").strip(), align="center")
-        for r, L in enumerate(levels):
-            row = 8 + r
-            _cell(ws, row, 1, L, "0;-0;0", align="center")
-            for j, i in enumerate(steps):
-                cell = ws.cell(row, 2 + j)
-                jj = (L + i) // 2
-                if (L + i) % 2 or abs(L) > i or nodes[i]["prob"][jj] < thr:
-                    continue
-                arr = nodes[i][key]
-                if arr is None:
-                    continue
+        _title(ws, f"{label} 트리", f"{desc}. 만기 노드에서 평가기준일까지 역산, 노드 {n:,}단계, 열은 시점, 행은 하락 횟수")
+        _head(ws, 4, ["시점"] + list(range(n + 1)))
+        _cell(ws, 5, 1, "일자", bold=True, align="center")
+        _cell(ws, 6, 1, "이벤트", bold=True, align="center")
+        for i in range(n + 1):
+            _cell(ws, 5, 2 + i, tr["dates"][i], DATE, align="center")
+            _cell(ws, 6, 2 + i, ev.get(i, "").strip(), align="center")
+        for k in range(n + 1):
+            _cell(ws, 7 + k, 1, f"d{k}", align="center")
+        for i in range(n + 1):
+            arr = nodes[i][key]
+            if arr is None:
+                continue
+            col = 2 + i
+            for k in range(i + 1):
+                v = arr[i - k]              # 엔진은 상승 횟수 기준 → 하락 횟수 k = i - j
+                cell = ws.cell(7 + k, col)
                 if key == "code":
-                    v = CODE_NAME[int(arr[jj])]
-                    if tr["call_ratio"] < 1 and int(arr[jj]) == 3:
-                        v += f"({tr['call_ratio']:.0%})"
-                    cell.value = v
-                    cell.alignment = Alignment(horizontal="center")
+                    cell.value = CODE_NAME[int(v)]
                 else:
-                    cell.value = float(arr[jj]) if key == "prob" else round(float(arr[jj]))
+                    cell.value = float(v)
                     cell.number_format = fmt
-                cell.font = _font(8)
+                cell.font = f8
                 cell.border = BORDER
-                if L == 0 and i == 0:
-                    cell.fill = SUM_FILL
-        ws.freeze_panes = "B8"
-        _finish(ws, [10] + [13] * len(steps), landscape=True)
-        ws.page_setup.fitToHeight = 0
+        ws["B7"].fill = SUM_FILL
+        ws.freeze_panes = "B7"
+        _finish(ws, [9] + [11] * (n + 1), landscape=True)
+
+
+def write_bond_schedule(wb, c: CBInput):
+    """시점별 주계약(일반사채) 가치, 조기상환청구권 보유/행사가치, 할인계수, 포워드이자율, 위험중립확률."""
+    from .engine import bond_schedule, tree_param
+    bs = bond_schedule(c)
+    tp = tree_param(c)
+    n = tp.n
+    ws = wb.create_sheet("주계약")
+    _title(ws, "주계약(일반사채) 및 조기상환청구권 시점별 가치",
+           "위험할인 포워드이자율로 만기부터 역산. 조기상환 행사가치 = 상환금액(+당일 이자) - 일반사채가치")
+    rows = [("채권가치", bs["bond"], NUM2), ("풋옵션가치", bs["put"], NUM2), ("풋옵션보유가치", bs["hold"], NUM2),
+            ("풋옵션행사가치", bs["ex"], NUM2), ("할인계수(위험)", bs["df"], "0.00000000"),
+            ("선도할인계수(위험)", bs["fdf"], "0.00000000"), ("위험할인 포워드", bs["rk_fwd"], "0.0000%"),
+            ("자본요소 할인 포워드", bs["rf_fwd"], "0.0000%"), ("위험중립확률(p)", bs["p"], RAT)]
+    _head(ws, 4, ["구분"] + list(range(n + 1)))
+    dates = [c.valuation_date + relativedelta(days=round(i * tp.dt * 365)) for i in range(n + 1)]
+    _cell(ws, 5, 1, "일자", bold=True, align="center")
+    for i in range(n + 1):
+        _cell(ws, 5, 2 + i, dates[i], DATE, align="center")
+    for r, (label, arr, fmt) in enumerate(rows):
+        _cell(ws, 6 + r, 1, label, bold=r < 2, fill=SUM_FILL if r < 2 else None)
+        for i in range(n + 1):
+            v = arr[i]
+            _cell(ws, 6 + r, 2 + i, None if v != v else float(v), fmt)
+    ws.freeze_panes = "B6"
+    _finish(ws, [18] + [11] * (n + 1), landscape=True)
 
 
 # ---------------------------------------------------------------- 할인율 커브
@@ -582,3 +608,68 @@ def write_curves(wb, c: CBInput, tp):
         v = {7: f"=PRODUCT(G{r0}:G{r-1})", 8: f"=PRODUCT(H{r0}:H{r-1})"}.get(col)
         _cell(ws, r, col, v, "0.00000000", True, SUM_FILL)
     _finish(ws, [12, 12, 10, 10, 14, 14, 14, 14, 14], landscape=True)
+
+
+# ---------------------------------------------------------------- 외부 트리 검증
+def write_compare(wb, c: CBInput, ext_path, tol=1.0):
+    from .tree_check import LABEL, compare, consistency, load_external
+    ext = load_external(ext_path)
+    cmp = compare(c, ext, tol)
+    con = consistency(c, ext, tol)
+    ws = wb.create_sheet("외부트리검증", 1)
+    _title(ws, "외부 평가기관 트리 검증", f"대조 허용오차 {tol:,.0f}원. 노드는 하락 횟수 기준(d0 = 맨 위). 외부 파일: {ext_path}")
+    r = 4
+    ws.cell(r, 1, "1. 평가기준일 노드 비교").font = _font(9, True)
+    r += 1
+    _head(ws, r, ["구분", "외부 트리", "재계산", "차이", "외부 시트"])
+    r += 1
+    nd0 = cmp["trees"]["nodes"][0]
+    for key in ("V", "E", "B", "S", "conv"):
+        if key not in ext or 0 not in ext[key]["tree"] or nd0.get(key) is None:
+            continue
+        _cell(ws, r, 1, LABEL[key])
+        _cell(ws, r, 2, float(ext[key]["tree"][0][0]), NUM2)
+        _cell(ws, r, 3, float(nd0[key][0]), NUM2)
+        _cell(ws, r, 4, f"=C{r}-B{r}", NUM2)
+        _cell(ws, r, 5, ext[key]["sheet"])
+        r += 1
+    r += 1
+    ws.cell(r, 1, "2. 외부 트리 자체 역산 정합성(외부 트리의 다음 시점 노드로 보유가치를 다시 계산해 노드값과 비교)").font = _font(9, True)
+    r += 1
+    _head(ws, r, ["시점", "노드 수", "불일치 노드", "최소 차이", "최대 차이", "전체가치<전환가치", "부채가치<0"])
+    r += 1
+    r0 = r
+    for row in con["rows"]:
+        if row[2] or row[5] or row[6]:
+            for j, v in enumerate(row):
+                _cell(ws, r, 1 + j, v, NUM2 if j in (3, 4) else "#,##0", align="right")
+            r += 1
+    if r == r0:
+        _cell(ws, r, 1, "불일치 노드 없음")
+        r += 1
+    ok = sum(1 for x in con["rows"] if not (x[2] or x[5] or x[6]))
+    ws.cell(r, 1, f"점검 시점 {len(con['rows'])}개 중 정합 {ok}개, 불일치 {len(con['rows']) - ok}개").font = _font(8)
+    r += 2
+    ws.cell(r, 1, "3. 시점별 노드 대조(재계산 - 외부)").font = _font(9, True)
+    r += 1
+    keys = [k for k in ("V", "E", "B", "S") if k in cmp["by_key"]]
+    _head(ws, r, ["시점"] + sum([[f"{LABEL[k]} 최대차이", f"{LABEL[k]} 초과노드"] for k in keys], []))
+    r += 1
+    by = {k: {x[0]: x for x in cmp["by_key"][k]["rows"]} for k in keys}
+    for i in sorted(set().union(*[set(v) for v in by.values()])):
+        _cell(ws, r, 1, i, "0", align="center")
+        for j, k in enumerate(keys):
+            x = by[k].get(i)
+            _cell(ws, r, 2 + 2 * j, x[2] if x else None, NUM2)
+            _cell(ws, r, 3 + 2 * j, x[3] if x else None, "#,##0")
+        r += 1
+    _finish(ws, [16, 16, 16, 16, 16, 16, 16, 16, 16], landscape=True)
+
+    ws = wb.create_sheet("외부트리_예외노드", 2)
+    _title(ws, "외부 트리 예외 노드(자체 역산 불일치, 전체가치<전환가치, 부채가치<0)", f"최대 {len(con['exceptions'])}건 표시")
+    _head(ws, 4, ["시점", "노드(d)", "외부 전체가치", "역산 기대값", "차이", "외부 지분가치", "외부 부채가치", "전환가치"])
+    for k, e in enumerate(con["exceptions"]):
+        for j, v in enumerate(e):
+            _cell(ws, 5 + k, 1 + j, v, "0" if j < 2 else NUM2, align="right")
+    _finish(ws, [8, 8, 14, 14, 12, 14, 14, 14], landscape=True)
+    return cmp, con
