@@ -57,6 +57,8 @@ class CBInput:
     puts: list[OptionDate] = field(default_factory=list)
     calls: list[OptionDate] = field(default_factory=list)
     call_ratio: float = 1.0          # 매도청구권 행사가능 비율(액면 대비)
+    tree_months: int = 1             # 트리 출력 간격(개월), 0=모든 노드
+    tree_output: bool = True
     report: dict = field(default_factory=dict)   # 보고서 결과값(비교용)
 
 
@@ -177,7 +179,8 @@ def refix_dates(c: CBInput) -> list[date]:
 
 # ---------------------------------------------------------------- 이항트리 (TF + 리픽싱 상태변수)
 def price_tree(c: CBInput, *, conversion=True, puts=True, calls=True, refix=True,
-               tp: TreeParam | None = None) -> dict:
+               tp: TreeParam | None = None, record=None) -> dict:
+    """record: 노드값을 기록할 스텝 집합. 기록값은 리픽싱 경로(전환가격 상태)의 조건부 기대값."""
     tp = tp or tree_param(c)
     n, u, d, p = tp.n, tp.u, tp.d, tp.p
     df_r = disc(c.rf, tp.dt, c.rate_mode)
@@ -221,6 +224,10 @@ def price_tree(c: CBInput, *, conversion=True, puts=True, calls=True, refix=True
     conv = np.outer(S, shares_per_face) if (conversion and s_conv1 >= n) else np.zeros((n + 1, K))
     V = np.maximum(conv, red)
     B = np.where(conv > red, 0.0, red)
+    rec = {}
+    if record and n in record:
+        rec[n] = _rec(S, cps, np.outer(S, shares_per_face), None, V, B, np.where(conv > red, CONV, MATURITY),
+                      _idx(S, n in rfx, cps, floor, snap))
     V, B = _apply_refix(V, B, S, n in rfx, cps, floor, snap)
 
     for i in range(n - 1, -1, -1):
@@ -231,28 +238,94 @@ def price_tree(c: CBInput, *, conversion=True, puts=True, calls=True, refix=True
         Ec = df_r * (p * E1[1:] + (1 - p) * E1[:-1])
         H = Bc + Ec
         Vn, Bn = H.copy(), Bc.copy()
+        code = np.full(H.shape, HOLD)
         conv = np.outer(S, shares_per_face)
         can_conv = conversion and s_conv0 <= i <= s_conv1
-        if i in call_at:   # 발행자는 계속보유가치가 콜가격보다 크면 행사 → 보유자는 max(콜가격, 전환가치)
+        if i in call_at:   # 발행자는 계속보유가치가 콜가격보다 크면 행사, 보유자는 max(콜가격, 전환가치)
             cp_ = call_at[i] + cpn.get(i, 0.0)
             hit = Vn > cp_
             take = np.maximum(cp_, conv) if can_conv else np.full_like(Vn, cp_)
             Bn = np.where(hit, np.where(take > cp_, 0.0, cp_), Bn)
             Vn = np.where(hit, take, Vn)
+            code = np.where(hit, np.where(take > cp_, CONV, CALL), code)
         if i in put_at:
             pp = put_at[i] + cpn.get(i, 0.0)
             hit = pp > Vn
             Vn = np.where(hit, pp, Vn)
             Bn = np.where(hit, pp, Bn)
+            code = np.where(hit, PUT, code)
         if can_conv:
             hit = conv > Vn
             Vn = np.where(hit, conv, Vn)
             Bn = np.where(hit, 0.0, Bn)
-        V, B = _apply_refix(Vn, Bn, S, i in rfx and i > 0, cps, floor, snap)
+            code = np.where(hit, CONV, code)
+        is_rfx = i in rfx and i > 0
+        if record and i in record:
+            rec[i] = _rec(S, cps, conv, H, Vn, Bn, code,
+                          _idx(S, is_rfx, cps, floor, snap))
+        V, B = _apply_refix(Vn, Bn, S, is_rfx, cps, floor, snap)
 
-    return {"V": float(V[0, k0]), "B": float(B[0, k0]), "tp": tp, "K": K,
+    nodes = _expect(rec, n, p, k0, K, S0=c.stock_price, u=u, d=d, rfx=rfx, cps=cps,
+                    floor=floor, snap=snap) if record else None
+    return {"V": float(V[0, k0]), "B": float(B[0, k0]), "tp": tp, "K": K, "nodes": nodes,
             "steps": {"put": put_at, "call": call_at, "refix": sorted(rfx),
                       "conv": (s_conv0, s_conv1), "coupon": cpn}}
+
+
+# ---------------------------------------------------------------- 노드 기록
+HOLD, CONV, PUT, CALL, MATURITY = 0, 1, 2, 3, 4
+CODE_NAME = {HOLD: "보유", CONV: "전환", PUT: "상환청구", CALL: "매도청구", MATURITY: "만기상환"}
+
+
+def _idx(S, is_refix, cps, floor, snap):
+    if not is_refix:
+        return None
+    return snap(np.minimum(cps[None, :], np.maximum(S[:, None], floor)))
+
+
+def _rec(S, cps, conv, H, V, B, code, idx):
+    """유효 전환가 상태 기준 배열을 노드 진입 상태 기준으로 바꿔 저장."""
+    m = len(S)
+    q = {"cp": np.broadcast_to(cps, (m, len(cps))).astype(float),
+         "conv": conv if conv is not None else np.full((m, len(cps)), np.nan),
+         "hold": H if H is not None else np.full((m, len(cps)), np.nan),
+         "V": V, "B": B, "code": code}
+    if idx is not None:
+        q = {k: np.take_along_axis(np.asarray(v), idx, 1) for k, v in q.items()}
+    return q
+
+
+def _expect(rec, n, p, k0, K, S0, u, d, rfx, cps, floor, snap):
+    """전방 확률(위험중립)로 상태분포를 구해 노드별 조건부 기대값 계산."""
+    P = np.zeros((1, K))
+    P[0, k0] = 1.0
+    out = {}
+    for i in range(n + 1):
+        j = np.arange(i + 1)
+        S = S0 * u ** j * d ** (i - j)
+        if i in rec:
+            q = rec[i]
+            prob = P.sum(1)
+            w = np.divide(P, prob[:, None], out=np.zeros_like(P), where=prob[:, None] > 0)
+            node = {"S": S, "prob": prob}
+            for k in ("cp", "conv", "hold", "V", "B"):
+                node[k] = (w * np.nan_to_num(q[k])).sum(1) if not np.isnan(q[k]).all() else None
+            cw = np.stack([(w * (q["code"] == cc)).sum(1) for cc in CODE_NAME], 1)
+            node["code"] = cw.argmax(1)
+            node["code_w"] = cw.max(1)
+            out[i] = node
+        if i == n:
+            break
+        if i in rfx and i > 0:   # 리픽싱 후 상태로 확률 이동
+            idx = snap(np.minimum(cps[None, :], np.maximum(S[:, None], floor)))
+            Pe = np.zeros_like(P)
+            np.add.at(Pe, (np.repeat(j, K), idx.ravel()), P.ravel())
+            P = Pe
+        Pn = np.zeros((i + 2, K))
+        Pn[1:] += p * P
+        Pn[:-1] += (1 - p) * P
+        P = Pn
+    return out
 
 
 def _apply_refix(V, B, S, is_refix, cps, floor, snap):
@@ -317,3 +390,48 @@ def sensitivity(c: CBInput, vol_shocks=(-0.10, -0.05, 0, 0.05, 0.10),
             row.append(_blend_call(cc)["V"])
         grid.append(row)
     return {"vol": vol_shocks, "rate": rate_shocks, "grid": grid}
+
+
+# ---------------------------------------------------------------- 트리 출력용
+def tree_steps(c: CBInput, tp: TreeParam) -> list[int]:
+    """출력할 스텝: 매 N개월 + 리픽싱, 조기상환, 매도청구일 + 평가일, 만기."""
+    if c.tree_months <= 0 and tp.n <= 200:
+        return list(range(tp.n + 1))
+    m = c.tree_months if c.tree_months > 0 else 1
+    st, k = {0, tp.n}, 1
+    while True:
+        dd = c.valuation_date + relativedelta(months=m * k)
+        if dd >= c.maturity_date:
+            break
+        st.add(step_of(c, tp, dd))
+        k += 1
+    for o in c.puts + c.calls:
+        if c.valuation_date < o.when <= c.maturity_date:
+            st.add(step_of(c, tp, o.when))
+    st.update(step_of(c, tp, x) for x in refix_dates(c))
+    return sorted(x for x in st if 0 <= x <= tp.n)
+
+
+def build_trees(c: CBInput) -> dict:
+    """노드별 주가, 전환가격, 전환가치, 상환가치, 주채무가치, 보유가치, 복합금융상품가치, 부채/자본요소, 행사판단."""
+    tp = tree_param(c)
+    rec = set(tree_steps(c, tp))
+    wc = price_tree(c, calls=True, tp=tp, record=rec)
+    nodes = wc["nodes"]
+    r = c.call_ratio if c.calls else 1.0
+    if c.calls and r < 1:
+        nc = price_tree(c, calls=False, tp=tp, record=rec)["nodes"]
+        for i, nd in nodes.items():
+            for k in ("V", "B", "hold"):
+                if nd[k] is not None:
+                    nd[k] = r * nd[k] + (1 - r) * nc[i][k]
+    sb = price_tree(c, conversion=False, puts=False, calls=False, refix=False, tp=tp, record=rec)["nodes"]
+    st = wc["steps"]
+    red = maturity_redemption(c)
+    for i, nd in nodes.items():
+        nd["bond"] = sb[i]["V"]
+        amt = red if i == tp.n else st["put"].get(i)
+        nd["put"] = None if amt is None else np.full(i + 1, amt + st["coupon"].get(i, 0.0))
+        nd["E"] = nd["V"] - nd["B"]
+        nd["date"] = c.valuation_date + relativedelta(days=round(i * tp.dt * 365))
+    return {"tp": tp, "nodes": nodes, "call_ratio": r, "steps": st}

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
+import numpy as np
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
@@ -56,6 +57,8 @@ FIELDS = [
     ("u_report", "주가상승계수(u, 보고서)", "r", None, ""),
     ("d_report", "주가하락계수(d, 보고서)", "r", None, ""),
     ("p_report", "위험중립확률(p, 보고서)", "r", None, "비우면 u,d,rf로 계산"),
+    ("tree_output", "트리 출력", "t", "Y", "Y/N"),
+    ("tree_months", "트리 출력 간격(개월)", "i", 1, "0=모든 노드(200노드 이하일 때)"),
     ("매도청구권", None),
     ("call_ratio", "매도청구권 행사비율(액면 대비)", "p", 0.30, "옵션일정 시트에 일자 입력"),
 ]
@@ -220,6 +223,7 @@ def read_input(path) -> CBInput:
             v = float(v) if v not in (None, "") else None
         kw[key] = v
     kw["use_report_tree"] = str(kw.get("use_report_tree") or "N").upper().startswith("Y")
+    kw["tree_output"] = str(kw.get("tree_output") or "Y").upper().startswith("Y")
     kw["dividend_yield"] = kw.get("dividend_yield") or 0.0
     kw["coupon_rate"] = kw.get("coupon_rate") or 0.0
     kw["call_ratio"] = 1.0 if kw.get("call_ratio") is None else kw["call_ratio"]
@@ -394,9 +398,91 @@ def write_result(c: CBInput, path, log=None):
             _cell(ws, 5 + i, 2 + j, round(v), NUM, base, SUM_FILL if base else None)
     _finish(ws, [16] + [16] * len(sen["vol"]), landscape=True)
 
+    if c.tree_output:
+        write_trees(wb, c)
     if log:
         write_log(wb, log)
     for w in wb.worksheets:
         w.sheet_view.showGridLines = False
     wb.save(path)
     return out
+
+
+# ---------------------------------------------------------------- 트리
+TREES = [
+    ("트리_주가", "주가", "S", NUM, "노드별 기초자산 주가"),
+    ("트리_전환가격", "전환가격", "cp", NUM, "리픽싱 반영 전환가격(경로 가중평균)"),
+    ("트리_전환가치", "전환가치", "conv", NUM, "전환주식수 x 주가"),
+    ("트리_상환가치", "상환가치", "put", NUM, "조기상환일 상환금액, 만기일 만기상환금액"),
+    ("트리_주채무가치", "주채무가치", "bond", NUM, "옵션 제외 사채 현금흐름의 위험할인율 현재가치"),
+    ("트리_보유가치", "보유가치", "hold", NUM, "다음 노드 가치의 할인액(부채요소는 위험할인율, 자본요소는 rf)"),
+    ("트리_복합금융상품", "복합금융상품가치", "V", NUM, "max(보유가치, 전환가치, 상환가치), 매도청구 반영"),
+    ("트리_부채요소", "부채요소(TF)", "B", NUM, "현금으로 회수되는 부분"),
+    ("트리_자본요소", "자본요소(TF)", "E", NUM, "주식으로 회수되는 부분"),
+    ("트리_행사판단", "행사판단", "code", None, "노드별 보유자 의사결정"),
+    ("트리_노드확률", "노드확률", "prob", "0.0000%", "위험중립 도달확률"),
+]
+
+
+def write_trees(wb, c: CBInput, thr=1e-6):
+    from .engine import CODE_NAME, build_trees
+    tr = build_trees(c)
+    nodes, tp = tr["nodes"], tr["tp"]
+    steps = sorted(nodes)
+    # 표시 수준(상승횟수-하락횟수): 도달확률이 thr 이상인 범위
+    lo, hi = 0, 0
+    for i in steps:
+        L = 2 * np.arange(i + 1) - i
+        ok = L[nodes[i]["prob"] >= thr]
+        lo, hi = min(lo, ok.min()), max(hi, ok.max())
+    levels = list(range(hi, lo - 1, -1))
+    ev = {}
+    for i in tr["steps"]["put"]:
+        ev[i] = ev.get(i, "") + "조기상환 "
+    for i in tr["steps"]["call"]:
+        ev[i] = ev.get(i, "") + "매도청구 "
+    for i in tr["steps"]["refix"]:
+        ev[i] = ev.get(i, "") + "리픽싱 "
+    ev[tp.n] = ev.get(tp.n, "") + "만기"
+
+    for sheet, label, key, fmt, desc in TREES:
+        ws = wb.create_sheet(sheet)
+        _title(ws, f"{label} 트리", f"{desc}. 노드 {tp.n:,}개 중 {len(steps)}개 시점 표시, 행은 주가수준(상승-하락 횟수), "
+                                    f"도달확률 {thr:.0e} 미만 노드 생략")
+        _head(ws, 4, ["구분"] + [nodes[i]["date"] for i in steps])
+        for j in range(len(steps)):
+            ws.cell(4, 2 + j).number_format = DATE
+        _cell(ws, 5, 1, "노드", bold=True, align="center")
+        _cell(ws, 6, 1, "기간(년)", bold=True, align="center")
+        _cell(ws, 7, 1, "이벤트", bold=True, align="center")
+        for j, i in enumerate(steps):
+            _cell(ws, 5, 2 + j, i, "#,##0", align="center")
+            _cell(ws, 6, 2 + j, round(i * tp.dt, 4), "0.0000", align="center")
+            _cell(ws, 7, 2 + j, ev.get(i, "").strip(), align="center")
+        for r, L in enumerate(levels):
+            row = 8 + r
+            _cell(ws, row, 1, L, "0;-0;0", align="center")
+            for j, i in enumerate(steps):
+                cell = ws.cell(row, 2 + j)
+                jj = (L + i) // 2
+                if (L + i) % 2 or abs(L) > i or nodes[i]["prob"][jj] < thr:
+                    continue
+                arr = nodes[i][key]
+                if arr is None:
+                    continue
+                if key == "code":
+                    v = CODE_NAME[int(arr[jj])]
+                    if tr["call_ratio"] < 1 and int(arr[jj]) == 3:
+                        v += f"({tr['call_ratio']:.0%})"
+                    cell.value = v
+                    cell.alignment = Alignment(horizontal="center")
+                else:
+                    cell.value = float(arr[jj]) if key == "prob" else round(float(arr[jj]))
+                    cell.number_format = fmt
+                cell.font = _font(8)
+                cell.border = BORDER
+                if L == 0 and i == 0:
+                    cell.fill = SUM_FILL
+        ws.freeze_panes = "B8"
+        _finish(ws, [10] + [13] * len(steps), landscape=True)
+        ws.page_setup.fitToHeight = 0

@@ -400,6 +400,7 @@ def _assemble(f, log):
     has_tree = f.get("u_report") and f.get("d_report")
     v["use_report_tree"] = "Y" if has_tree else "N"
     notes["use_report_tree"] = "보고서 u,d 인식" if has_tree else "u,d 미인식, 변동성으로 계산"
+    v["tree_output"], v["tree_months"] = "Y", 1
     put("call_ratio", f.get("call_ratio"), 1.0 if f.get("call_start") else 0.0)
     return v, notes
 
