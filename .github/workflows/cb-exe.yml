@@ -6,6 +6,9 @@ on:
     paths: ["cb_valuation/**", ".github/workflows/cb-exe.yml"]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: windows-latest
@@ -30,3 +33,10 @@ jobs:
         with:
           name: CB_Valuation
           path: dist/
+      - name: 릴리스 첨부
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Compress-Archive -Path dist/* -DestinationPath CB_Valuation.zip
+          gh release create "cb-exe-${{ github.run_number }}" CB_Valuation.zip dist/CB_Valuation.exe --prerelease --target ${{ github.sha }} --title "CB 평가 EXE ${{ github.run_number }}" --notes "CB 평가 검토 프로그램 Windows 실행파일"
