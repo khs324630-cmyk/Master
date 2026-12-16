@@ -1,0 +1,32 @@
+name: CB 평가 EXE 빌드
+
+on:
+  push:
+    branches: [claude/trusting-tesla-bkhtk2]
+    paths: ["cb_valuation/**", ".github/workflows/cb-exe.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pyinstaller openpyxl numpy python-dateutil pdfplumber
+      - run: pyinstaller --noconfirm --onefile --windowed --name CB_Valuation --collect-all pdfplumber --collect-all pdfminer cb_valuation/run_gui.py
+      - name: 실행 확인
+        shell: pwsh
+        run: |
+          Start-Process dist/CB_Valuation.exe -ArgumentList "template","t.xlsx" -Wait
+          Start-Process dist/CB_Valuation.exe -ArgumentList "run","t.xlsx","r.xlsx" -Wait
+          Start-Process dist/CB_Valuation.exe -ArgumentList "auto","cb_valuation/평가보고서_예시.pdf","p.xlsx" -Wait
+          if (!(Test-Path r.xlsx) -or !(Test-Path p.xlsx)) { exit 1 }
+          Copy-Item cb_valuation/README.md dist/
+          Copy-Item cb_valuation/입력_예시.xlsx dist/
+          Copy-Item cb_valuation/평가보고서_예시.pdf dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB_Valuation
+          path: dist/
