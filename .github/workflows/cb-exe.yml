@@ -18,7 +18,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install pyinstaller openpyxl numpy python-dateutil pdfplumber
-      - run: pyinstaller --noconfirm --onefile --windowed --name CB_Valuation --collect-all pdfplumber --collect-all pdfminer cb_valuation/run_gui.py
+      - run: pyinstaller --noconfirm --onefile --windowed --name CB_Valuation --collect-data pdfminer --exclude-module pypdfium2 --exclude-module pypdfium2_raw cb_valuation/run_gui.py
       - name: 실행 확인
         shell: pwsh
         run: |

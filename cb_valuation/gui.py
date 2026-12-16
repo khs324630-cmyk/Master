@@ -1,6 +1,7 @@
 """전환사채 평가 검토 데스크톱 화면"""
 import io
 import os
+import queue
 import sys
 import threading
 import traceback
@@ -46,6 +47,8 @@ class App(tk.Tk):
         self.log.grid(row=5, column=0, columnspan=3, sticky="nsew")
         frm.rowconfigure(5, weight=1)
         ttk.Button(frm, text="결과 폴더 열기", command=self.open_dir).grid(row=6, column=2, sticky="e", pady=6)
+        self.q = queue.Queue()
+        self.after(200, self.poll)
         self.write("사용 순서: PDF를 선택해 2번으로 입력 파일 생성, 입력 파일을 엑셀에서 확인/수정 후 저장, 3번 평가 실행.\n"
                    "보고서 PDF가 없으면 1번으로 빈 템플릿을 만들어 직접 입력.\n"
                    "평가기관 트리 백데이터가 있으면 외부 트리에 선택 후 4번 실행.\n\n")
@@ -85,8 +88,15 @@ class App(tk.Tk):
                 msg = buf.getvalue() + "완료\n"
             except Exception:
                 msg = buf.getvalue() + "오류\n" + traceback.format_exc()
-            self.after(0, lambda: self.done(msg))
+            self.q.put(msg)                   # 화면 갱신은 주 스레드(poll)에서만
         threading.Thread(target=work, daemon=True).start()
+
+    def poll(self):
+        try:
+            self.done(self.q.get_nowait())
+        except queue.Empty:
+            pass
+        self.after(200, self.poll)
 
     def done(self, msg):
         self.write(msg)

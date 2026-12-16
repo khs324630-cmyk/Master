@@ -1,3 +1,6 @@
 state.json
 web/data.json
 __pycache__/
+
+# CB 평가 실행 결과물(재생성 가능)
+cb_valuation/*결과*.xlsx

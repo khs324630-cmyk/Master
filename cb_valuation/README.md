@@ -12,6 +12,8 @@ python -m cb_valuation auto 보고서.pdf 결과.xlsx         # 추출부터 평
 python -m cb_valuation compare 입력.xlsx 외부트리.xlsx 결과.xlsx  # 평가기관 트리 백데이터 대사, 자체 정합성 검증
 ```
 
+예시: `python -m cb_valuation run cb_valuation/입력_예시.xlsx 결과_예시.xlsx` (결과 파일은 실행할 때 생성되므로 저장소에는 두지 않음)
+
 권장 순서: `pdf`로 입력 파일 생성, PDF추출내역 시트에서 확인필요, 미인식 항목을 보고서와 대조해 입력 시트 수정, `run` 실행.
 
 ## PDF 추출

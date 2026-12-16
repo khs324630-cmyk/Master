@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-import numpy as np
 from dateutil.relativedelta import relativedelta
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -487,7 +486,7 @@ def write_trees(wb, c: CBInput):
     """KAP 배치: 열 = 시점(0 ~ 만기, 모든 노드), 행 = 하락 횟수(맨 위가 전부 상승). 만기부터 역산한 값."""
     from .engine import CODE_NAME, build_trees
     tr = build_trees(c)
-    nodes, tp, n = tr["nodes"], tr["tp"], tr["tp"].n
+    nodes, n = tr["nodes"], tr["tp"].n
     ev = {}
     for i in tr["steps"]["put"]:
         ev[i] = ev.get(i, "") + "조기상환 "
@@ -545,8 +544,10 @@ def _tree_cols(spec, n):
         if not part:
             continue
         a, _, b = part.partition("-")
-        a = int(a)
-        b = int(b) if b else a
+        try:
+            a, b = int(a), int(b) if b else int(a)
+        except ValueError:
+            continue                          # 잘못 입력한 구간은 무시
         out.update(range(max(0, a), min(n, b) + 1))
     return sorted(out) if out else list(range(n + 1))
 
