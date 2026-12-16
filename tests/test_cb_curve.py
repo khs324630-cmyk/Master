@@ -44,3 +44,19 @@ def test_logdf_bootstrap_reprices_par_and_is_flat_forward_between_tenors():
     # 1Y~1.5Y 사이 월별 포워드는 일정
     f = [cv.fwd(a / 12, (a + 1) / 12) for a in range(12, 18)]
     assert max(f) - min(f) < 1e-9
+
+
+def test_period_option_equals_daily_schedule():
+    """기간 행사(언제든지) 옵션은 같은 기간의 매일 행사일 목록과 같은 결과."""
+    from dataclasses import replace
+    from datetime import date, timedelta
+    from cb_valuation.engine import CBInput, OptionDate, valuate
+    c = CBInput(name="t", valuation_date=date(2025, 1, 1), issue_date=date(2024, 1, 1), maturity_date=date(2026, 1, 1),
+                face=10000, issue_price_pct=1.0, coupon_rate=0.02, coupon_freq=4, guaranteed_yield=0.05,
+                redemption_pct=None, compounding=4, stock_price=900, volatility=0.3, dividend_yield=0.0, rf=0.03,
+                risky_rate=0.12, initial_cp=1000, current_cp=1000, conv_start=date(2024, 2, 1),
+                conv_end=date(2025, 12, 1), refix_floor_pct=0.7, refix_months=0, refix_start=None,
+                steps_per_year=365, puts=[OptionDate(date(2025, 6, 1), None, 0.05, date(2025, 9, 1))])
+    days = [date(2025, 6, 1) + timedelta(days=k) for k in range((date(2025, 9, 1) - date(2025, 6, 1)).days + 1)]
+    d = replace(c, puts=[OptionDate(x, None, 0.05) for x in days])
+    assert abs(valuate(c)["res"]["복합금융상품가치"] - valuate(d)["res"]["복합금융상품가치"]) < 1e-6

@@ -67,6 +67,7 @@ FIELDS = [
     ("d_report", "주가하락계수(d, 보고서)", "r", None, ""),
     ("p_report", "위험중립확률(p, 보고서)", "r", None, "비우면 u,d,rf로 계산"),
     ("tree_output", "트리 출력", "t", "Y", "Y/N"),
+    ("tree_range", "트리 출력 시점 범위", "t", None, "비우면 전체 시점. 노드가 많아 파일이 클 때 예: 0-300, 1100-1292"),
     ("equity_rate", "자본요소 할인 및 p 산정", "t", "커브 포워드", "커브 포워드 / 단일 rf(무위험이자율 칸 값)"),
     ("refix_method", "리픽싱 반영 방식", "t", "경로의존", "경로의존 / 노드주가(노드 주가로 단순 조정)"),
     ("매도청구권", None),
@@ -166,13 +167,15 @@ def make_template(path, values=None, opts=None, report=None, notes=None, log=Non
 
     ws = wb.create_sheet("옵션일정")
     _title(ws, "조기상환청구권 및 매도청구권 일정", "상환율을 입력하면 우선 적용, 비우면 수익률(보장수익률 복리방식)로 계산")
-    _head(ws, 4, ["구분", "행사일", "상환율(액면 대비)", "수익률(YTP, YTC)"])
-    for i, (k, d, pr, y) in enumerate(_opt_samples() if opts is None else opts):
+    _head(ws, 4, ["구분", "행사일(기간 행사 시 시작일)", "상환율(액면 대비)", "수익률(YTP, YTC)", "행사종료일(언제든지 행사)"])
+    for i, row in enumerate(_opt_samples() if opts is None else opts):
+        k, d, pr, y = row[:4]
         _cell(ws, 5 + i, 1, k)
         _cell(ws, 5 + i, 2, d, DATE, align="center")
         _cell(ws, 5 + i, 3, pr, RAT)
         _cell(ws, 5 + i, 4, y, PCT)
-    _finish(ws, [18, 14, 18, 18])
+        _cell(ws, 5 + i, 5, row[4] if len(row) > 4 else None, DATE, align="center")
+    _finish(ws, [18, 24, 18, 18, 24])
 
     ws = wb.create_sheet("금리커브")
     _title(ws, "금리커브(평가기준일)", "만기수익률은 이표채 수익률로 보고 붓스트래핑, 현물이자율이면 그대로 적용")
@@ -249,6 +252,7 @@ def read_input(path) -> CBInput:
         kw[key] = v
     kw["use_report_tree"] = str(kw.get("use_report_tree") or "N").upper().startswith("Y")
     kw["tree_output"] = str(kw.get("tree_output") or "Y").upper().startswith("Y")
+    kw["tree_range"] = str(kw.get("tree_range") or "").strip()
     kw["equity_rate"] = kw.get("equity_rate") or "커브 포워드"
     kw["put_coupon"] = not str(kw.get("put_coupon") or "Y").upper().startswith("N")
     kw["refix_method"] = kw.get("refix_method") or "경로의존"
@@ -281,7 +285,7 @@ def read_input(path) -> CBInput:
         kind, d = ws.cell(r, 1).value, _to_date(ws.cell(r, 2).value)
         if not kind or not d:
             continue
-        o = OptionDate(d, ws.cell(r, 3).value or None, ws.cell(r, 4).value)
+        o = OptionDate(d, ws.cell(r, 3).value or None, ws.cell(r, 4).value, _to_date(ws.cell(r, 5).value))
         (puts if "조기" in kind or "풋" in kind else calls).append(o)
     rep = {}
     ws = wb["보고서결과"]
@@ -416,15 +420,17 @@ def write_result(c: CBInput, path, log=None, ext=None):
     from .engine import step_of
     for kind, lst in (("조기상환청구권", c.puts), ("매도청구권", c.calls)):
         for o in lst:
-            if o.when <= c.valuation_date:
-                continue
-            amt = option_price(c, o)
-            _cell(ws, r, 1, kind)
-            _cell(ws, r, 2, o.when, DATE, align="center")
-            _cell(ws, r, 3, step_of(c, tp, o.when), "#,##0")
-            _cell(ws, r, 4, amt / c.face, RAT)
-            _cell(ws, r, 5, round(amt), NUM)
-            r += 1
+            pts = [(o.when, o.when)] if not o.end else [(max(o.when, c.valuation_date), "시작"), (o.end, "종료")]
+            for d, tag in pts:
+                if d <= c.valuation_date and not o.end:
+                    continue
+                amt = option_price(c, o, d)
+                _cell(ws, r, 1, kind + ("" if not o.end else f"(매일, {tag})"))
+                _cell(ws, r, 2, d, DATE, align="center")
+                _cell(ws, r, 3, step_of(c, tp, d), "#,##0")
+                _cell(ws, r, 4, amt / c.face, RAT)
+                _cell(ws, r, 5, round(amt), NUM)
+                r += 1
     for d in refix_dates(c):
         _cell(ws, r, 1, "리픽싱")
         _cell(ws, r, 2, d, DATE, align="center")
@@ -492,27 +498,31 @@ def write_trees(wb, c: CBInput):
     for i in tr["steps"]["coupon"]:
         ev[i] = ev.get(i, "") + "이자 "
     s0, s1 = tr["steps"]["conv"]
+    if s0 > 0:
+        ev[s0] = ev.get(s0, "") + "전환시작 "
     ev[s1] = ev.get(s1, "") + "전환종료 "
     ev[n] = ev.get(n, "") + "만기"
     f8 = _font(8)
+    cols = _tree_cols(c.tree_range, n)
+    rng = "전체 시점" if len(cols) == n + 1 else "출력 시점 " + c.tree_range
     for sheet, label, key, fmt, desc in TREES:
         if key == "cp" and c.refix_months <= 0:
             continue
         ws = wb.create_sheet(sheet)
-        _title(ws, f"{label} 트리", f"{desc}. 만기 노드에서 평가기준일까지 역산, 노드 {n:,}단계, 열은 시점, 행은 하락 횟수")
-        _head(ws, 4, ["시점"] + list(range(n + 1)))
+        _title(ws, f"{label} 트리", f"{desc}. 만기 노드에서 평가기준일까지 역산, 노드 {n:,}단계({rng}), 열은 시점, 행은 하락 횟수")
+        _head(ws, 4, ["시점"] + cols)
         _cell(ws, 5, 1, "일자", bold=True, align="center")
         _cell(ws, 6, 1, "이벤트", bold=True, align="center")
-        for i in range(n + 1):
-            _cell(ws, 5, 2 + i, tr["dates"][i], DATE, align="center")
-            _cell(ws, 6, 2 + i, ev.get(i, "").strip(), align="center")
-        for k in range(n + 1):
+        for x, i in enumerate(cols):
+            _cell(ws, 5, 2 + x, tr["dates"][i], DATE, align="center")
+            _cell(ws, 6, 2 + x, ev.get(i, "").strip(), align="center")
+        for k in range(max(cols) + 1):
             _cell(ws, 7 + k, 1, f"d{k}", align="center")
-        for i in range(n + 1):
+        for x, i in enumerate(cols):
             arr = nodes[i][key]
             if arr is None:
                 continue
-            col = 2 + i
+            col = 2 + x
             for k in range(i + 1):
                 v = arr[i - k]              # 엔진은 상승 횟수 기준 → 하락 횟수 k = i - j
                 cell = ws.cell(7 + k, col)
@@ -525,7 +535,20 @@ def write_trees(wb, c: CBInput):
                 cell.border = BORDER
         ws["B7"].fill = SUM_FILL
         ws.freeze_panes = "B7"
-        _finish(ws, [9] + [11] * (n + 1), landscape=True)
+        _finish(ws, [9] + [11] * len(cols), landscape=True)
+
+
+def _tree_cols(spec, n):
+    """트리 출력 시점. 비우면 0 ~ n 전체, '0-300, 1100-1292' 형식이면 해당 구간(구간 안은 모든 시점)."""
+    out = set()
+    for part in str(spec or "").replace(" ", "").split(","):
+        if not part:
+            continue
+        a, _, b = part.partition("-")
+        a = int(a)
+        b = int(b) if b else a
+        out.update(range(max(0, a), min(n, b) + 1))
+    return sorted(out) if out else list(range(n + 1))
 
 
 def write_bond_schedule(wb, c: CBInput):
@@ -560,8 +583,10 @@ def write_curves(wb, c: CBInput, tp):
     from dateutil.relativedelta import relativedelta
     rf, rk = tp.curves
     ws = wb.create_sheet("할인율커브")
+    neg = [f"{nm} {int((f < 0).sum())}개 노드" for nm, f in (("무위험", tp.f_rf), ("위험할인", tp.f_rk)) if (f < 0).any()]
     _title(ws, "할인율 커브: 붓스트래핑, 현물이자율, 포워드이자율(연속복리)",
-           "현물이자율 z = -LN(할인계수)/t, 포워드이자율 f(t1,t2) = (z2 x t2 - z1 x t1)/(t2 - t1)")
+           "현물이자율 z = -LN(할인계수)/t, 포워드이자율 f(t1,t2) = (z2 x t2 - z1 x t1)/(t2 - t1)"
+           + (". 주의: 음(-)의 포워드이자율(할인계수 증가) " + ", ".join(neg) if neg else ""))
     r = 4
     for cv, cpn in ((rf, c.rf_cpn_months), (rk, c.risky_cpn_months)):
         ws.cell(r, 1, f"{cv.name} 커브" + (f" 붓스트래핑(이표주기 {cpn}개월)" if cv.src else "")).font = _font(9, True)
@@ -612,8 +637,9 @@ def write_curves(wb, c: CBInput, tp):
 
 # ---------------------------------------------------------------- 외부 트리 검증
 def write_compare(wb, c: CBInput, ext_path, tol=1.0):
-    from .tree_check import LABEL, compare, consistency, load_external
+    from .tree_check import LABEL, compare, compare_discount, consistency, load_discount, load_external
     ext = load_external(ext_path)
+    disc = load_discount(ext_path)
     cmp = compare(c, ext, tol)
     con = consistency(c, ext, tol)
     ws = wb.create_sheet("외부트리검증", 1)
@@ -664,6 +690,24 @@ def write_compare(wb, c: CBInput, ext_path, tol=1.0):
             _cell(ws, r, 3 + 2 * j, x[3] if x else None, "#,##0")
         r += 1
     _finish(ws, [16, 16, 16, 16, 16, 16, 16, 16, 16], landscape=True)
+
+    if disc:
+        d = compare_discount(c, disc)
+        ws = wb.create_sheet("외부할인계수대조", 2)
+        _title(ws, "외부 일별 할인계수(위험할인) 대조",
+               f"외부 시트 {d['sheet']}. 최대 상대오차 {d['max_rel']:.2e}, 음(-)의 포워드 구간 외부 {d['neg_ext']}일, 재계산 {d['neg_mine']}일")
+        _head(ws, 4, ["일수", "외부 할인계수", "재계산 할인계수", "차이", "외부 포워드", "재계산 포워드", "음(-)의 포워드"])
+        for k in range(len(d["day"])):
+            r = 5 + k
+            _cell(ws, r, 1, int(d["day"][k]), "#,##0", align="center")
+            _cell(ws, r, 2, float(d["ext"][k]), "0.000000")
+            _cell(ws, r, 3, float(d["mine"][k]), "0.000000")
+            _cell(ws, r, 4, f"=C{r}-B{r}", "0.000000;[Red](0.000000);-")
+            if k < len(d["f_ext"]):
+                _cell(ws, r, 5, float(d["f_ext"][k]), PCT)
+                _cell(ws, r, 6, float(d["f_mine"][k]), PCT)
+                _cell(ws, r, 7, "Y" if d["f_ext"][k] < 0 else None, align="center")
+        _finish(ws, [10, 16, 16, 14, 14, 14, 14])
 
     ws = wb.create_sheet("외부트리_예외노드", 2)
     _title(ws, "외부 트리 예외 노드(자체 역산 불일치, 전체가치<전환가치, 부채가치<0)", f"최대 {len(con['exceptions'])}건 표시")

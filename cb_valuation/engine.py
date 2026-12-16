@@ -23,6 +23,7 @@ class OptionDate:
     when: date
     price_pct: float | None = None   # 액면 대비 상환율(예: 1.0612). 비우면 수익률로 계산
     yld: float | None = None         # 조기상환수익률(YTP) / 매도청구수익률(YTC)
+    end: date | None = None          # 기간 행사(언제든지): 행사 시작일 when ~ 종료일 end 사이 모든 노드
 
 
 @dataclass
@@ -72,6 +73,7 @@ class CBInput:
     calls: list[OptionDate] = field(default_factory=list)
     call_ratio: float = 1.0          # 매도청구권 행사가능 비율(액면 대비)
     tree_output: bool = True
+    tree_range: str = ""             # 트리 출력 시점 범위(비우면 전체)
     report: dict = field(default_factory=dict)   # 보고서 결과값(비교용)
 
 
@@ -120,10 +122,24 @@ def maturity_redemption(c: CBInput) -> float:
     return redemption_amount(c, c.maturity_date, c.guaranteed_yield)
 
 
-def option_price(c: CBInput, o: OptionDate) -> float:
+def option_price(c: CBInput, o: OptionDate, when: date | None = None) -> float:
     if o.price_pct:
         return c.face * o.price_pct
-    return redemption_amount(c, o.when, o.yld or 0.0)
+    return redemption_amount(c, when or o.when, o.yld or 0.0)
+
+
+def option_steps(c: CBInput, tp, lst) -> dict:
+    """행사 노드별 행사가격. 기간 행사는 시작일~종료일 모든 노드, 행사가격은 노드 일자 기준 수익률 복리로 계산."""
+    out = {}
+    for o in lst:
+        if o.end:
+            s0 = max(1, step_of(c, tp, max(o.when, c.valuation_date)))
+            s1 = min(tp.n, step_of(c, tp, o.end))
+            for s in range(s0, s1 + 1):
+                out[s] = option_price(c, o, c.valuation_date + relativedelta(days=round(s * tp.dt * 365)))
+        elif o.when > c.valuation_date:
+            out[max(1, step_of(c, tp, o.when))] = option_price(c, o)
+    return out
 
 
 def curves(c: CBInput):
@@ -234,10 +250,8 @@ def price_tree(c: CBInput, *, conversion=True, puts=True, calls=True, refix=True
         if dt_ > c.valuation_date:
             s = max(1, step_of(c, tp, dt_))
             cpn[s] = cpn.get(s, 0.0) + coupon_amt(c)
-    put_at = {max(1, step_of(c, tp, o.when)): option_price(c, o)
-              for o in c.puts if o.when > c.valuation_date} if puts else {}
-    call_at = {max(1, step_of(c, tp, o.when)): option_price(c, o)
-               for o in c.calls if o.when > c.valuation_date} if calls else {}
+    put_at = option_steps(c, tp, c.puts) if puts else {}
+    call_at = option_steps(c, tp, c.calls) if calls else {}
     rfx = {step_of(c, tp, x) for x in refix_dates(c)} if refix else set()
     s_conv0 = max(0, step_of(c, tp, c.conv_start)) if c.conv_start > c.valuation_date else 0
     s_conv1 = min(n, step_of(c, tp, c.conv_end))
@@ -470,7 +484,7 @@ def bond_schedule(c: CBInput) -> dict:
     tp = tree_param(c)
     n = tp.n
     st = price_tree(c, conversion=False, puts=False, calls=False, refix=False, tp=tp)["steps"]
-    put_at = {max(1, step_of(c, tp, o.when)): option_price(c, o) for o in c.puts if o.when > c.valuation_date}
+    put_at = option_steps(c, tp, c.puts)
     fdf = np.exp(-tp.f_rk * tp.dt)
     bond = np.zeros(n + 1)
     bond[n] = maturity_redemption(c) + st["coupon"].get(n, 0.0)
