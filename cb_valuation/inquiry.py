@@ -227,7 +227,8 @@ def _questions(c, res, tp, diff, best, bond_best, rep_v, log):
         if e.get("status") in ("미인식", "확인필요"):
             v = getattr(c, key[e["label"]], e.get("value")) if e["label"] in key else e.get("value")
             v = f"{v:%Y-%m-%d}" if hasattr(v, "year") else (f"{v:,.6g}" if isinstance(v, (int, float)) else v)
-            what = "기재되어 있지 않습니다" if e["status"] == "미인식" else "해석이 필요합니다"
-            qs.append((e["label"], None, f"보고서에 '{e['label']}' 항목이 {what}. 평가에 적용한 값과 근거를 제시해 주시기 바랍니다.",
+            what = (f"보고서에 '{e['label']}' 항목이 기재되어 있지 않습니다" if e["status"] == "미인식"
+                    else f"보고서의 '{e['label']}' 항목은 해석이 필요합니다")
+            qs.append((e["label"], None, f"{what}. 평가에 적용한 값과 근거를 제시해 주시기 바랍니다.",
                        f"재계산 적용값: {v}" + (f" (보고서 원문: {e['text']})" if e.get("text") else "")))
     return qs
