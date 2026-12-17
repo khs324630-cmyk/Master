@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 
 import numpy as np
 from dateutil.relativedelta import relativedelta
@@ -54,7 +54,7 @@ class CBInput:
     steps_per_year: int
     rate_mode: str = "연속복리"       # 단일 수익률 입력 시 해석: 연복리 / 연속복리
     use_curve: bool = False          # 금리커브 사용
-    curve_type: str = "만기수익률"    # 만기수익률(붓스트래핑) / 현물이자율
+    curve_type: str = "만기수익률"    # 만기수익률(붓스트래핑) / 현물이자율 / 무위험 현물이자율(위험할인만 붓스트래핑)
     rf_curve: list = field(default_factory=list)      # [(만기(년), 수익률)]
     risky_curve: list = field(default_factory=list)
     rf_cpn_months: int = 6           # 국고채 이표주기
@@ -75,11 +75,37 @@ class CBInput:
     tree_output: bool = True
     unit: float = 10000.0            # 평가 단위(1좌 권면). 결과, 트리는 1좌 기준
     tree_range: str = ""             # 트리 출력 시점 범위(비우면 전체)
+    step_days: int = 0               # 노드 간격 일수(7=주간). 0이면 연간 노드 수 적용
+    day_count: str = "ACT/365"       # 할인 기간 일수계산: ACT/365 / 30/360(금리 조회는 경과일/365)
+    curve_extrap: str = "수평"        # 첫 테너 이전 구간: 수평 / 선형(첫 두 점 직선 연장)
+    refix_type: str = "하향"          # 하향 / 상하향(최초 전환가 한도 내 시가로 재조정)
+    call_type: str = "내재"           # 내재(복합상품 안에서 행사) / 별도(제3자 지정, 별도 파생상품으로 평가)
+    cp_schedule: list = field(default_factory=list)   # 확정 전환가격 일정 [(일자, 전환가격)], 있으면 경로 리픽싱 대신 적용
     report: dict = field(default_factory=dict)   # 보고서 결과값(비교용)
 
 
 def yf(a: date, b: date) -> float:
     return (b - a).days / 365.0
+
+
+def yf360(a: date, b: date) -> float:
+    """30/360(미국식, 엑셀 YEARFRAC 기준 0)."""
+    eom = lambda d: d.month == 2 and (d + timedelta(days=1)).month == 3
+    d1, d2 = a.day, b.day
+    if eom(a) and eom(b):
+        d2 = 30
+    if eom(a):
+        d1 = 30
+    if d2 == 31 and d1 >= 30:
+        d2 = 30
+    if d1 == 31:
+        d1 = 30
+    return ((b.year - a.year) * 360 + (b.month - a.month) * 30 + d2 - d1) / 360
+
+
+def t_disc(c: "CBInput", when: date) -> float:
+    """할인 기간(년): 일수계산 방식 적용."""
+    return yf360(c.valuation_date, when) if c.day_count == "30/360" else yf(c.valuation_date, when)
 
 
 # ---------------------------------------------------------------- 현금흐름
@@ -137,9 +163,9 @@ def option_steps(c: CBInput, tp, lst) -> dict:
             s0 = max(1, step_of(c, tp, max(o.when, c.valuation_date)))
             s1 = min(tp.n, step_of(c, tp, o.end))
             for s in range(s0, s1 + 1):
-                out[s] = option_price(c, o, c.valuation_date + relativedelta(days=round(s * tp.dt * 365)))
-        elif o.when > c.valuation_date:
-            out[max(1, step_of(c, tp, o.when))] = option_price(c, o)
+                out[s] = option_price(c, o, node_date(c, tp, s))
+        elif o.when >= c.valuation_date:          # 평가기준일 당일 행사 가능분은 0 노드
+            out[min(tp.n, step_of(c, tp, o.when))] = option_price(c, o)
     return out
 
 
@@ -148,7 +174,7 @@ def curves(c: CBInput):
     def make(pts, cpn, flat, name):
         if c.use_curve and len(pts) >= 1:
             t, r = zip(*sorted(pts))
-            if c.curve_type == "현물이자율":
+            if c.curve_type == "현물이자율" or (c.curve_type == "무위험 현물이자율" and name == "무위험"):
                 return Curve.from_spot(t, r, c.rate_mode, name)
             if c.bootstrap_method == "logDF선형":
                 return Curve.bootstrap_logdf(t, r, cpn, name)
@@ -156,7 +182,9 @@ def curves(c: CBInput):
         return Curve.flat(flat, c.rate_mode, name)
     rf = make(c.rf_curve, c.rf_cpn_months, c.rf, "무위험")
     rk = make(c.risky_curve, c.risky_cpn_months, c.risky_rate, "위험할인")
-    return rf, rk.shift(c.risky_shift) if c.risky_shift else rk
+    rk = rk.shift(c.risky_shift) if c.risky_shift else rk
+    rf.extrap = rk.extrap = c.curve_extrap
+    return rf, rk
 
 
 def straight_bond(c: CBInput) -> tuple[float, list[dict]]:
@@ -169,9 +197,9 @@ def straight_bond(c: CBInput) -> tuple[float, list[dict]]:
     pv = 0.0
     rk = curves(c)[1]
     for r in rows:
-        r["기간(년)"] = yf(c.valuation_date, r["일자"])
-        r["현물이자율"] = float(rk.zero(r["기간(년)"]))
-        r["할인계수"] = float(rk.df(r["기간(년)"]))
+        r["기간(년)"] = t_disc(c, r["일자"])                       # 할인 기간
+        r["현물이자율"] = float(rk.zero(yf(c.valuation_date, r["일자"])))   # 금리 조회는 경과일/365
+        r["할인계수"] = math.exp(-r["현물이자율"] * r["기간(년)"])
         r["현재가치"] = r["금액"] * r["할인계수"]
         pv += r["현재가치"]
     return pv, rows
@@ -192,15 +220,20 @@ class TreeParam:
     f_rk: np.ndarray = None      # 구간별 위험할인 포워드이자율(연속복리)
     p_arr: np.ndarray = None     # 구간별 위험중립확률
     curves: tuple = None
+    days: int = 0                # 잔존일수
 
 
 def tree_param(c: CBInput) -> TreeParam:
     """CRR 트리. 위험중립확률은 구간별 무위험 포워드이자율로 p_i = (e^((f_i - q)dt) - d)/(u - d)."""
-    T = yf(c.valuation_date, c.maturity_date)
-    n = max(1, round(T * c.steps_per_year))
+    days = (c.maturity_date - c.valuation_date).days
+    n = max(1, days // c.step_days) if c.step_days > 0 else max(1, round(days / 365 * c.steps_per_year))
+    T = t_disc(c, c.maturity_date)
     dt = T / n
     rf, rk = curves(c)
-    f_rf, f_rk = rf.step_fwd(n, dt), rk.step_fwd(n, dt)
+    t_exp = np.arange(n + 1) * dt
+    # 금리 조회 시점: ACT/365면 노드 시점, 30/360이면 노드 일자(경과일 내림)/365
+    t_rate = np.floor(np.arange(n + 1) * days / n + 1e-9) / 365 if c.day_count == "30/360" else t_exp
+    f_rf, f_rk = (np.diff(cv.zero(t_rate) * t_exp) / dt for cv in (rf, rk))
     if c.equity_rate == "단일 rf":   # 자본요소 할인과 p에 단일 무위험이자율(연속복리 환산) 적용
         f_rf = np.full(n, c.rf if c.rate_mode == "연속복리" else math.log(1 + c.rf))
     uc = math.exp(c.volatility * math.sqrt(dt))
@@ -213,11 +246,16 @@ def tree_param(c: CBInput) -> TreeParam:
     else:
         u, d, p_arr = uc, dc, pc_arr
     return TreeParam(n, dt, u, d, float(p_arr[0]), uc, dc, float(pc_arr[0]),
-                     f_rf, f_rk, p_arr, (rf, rk))
+                     f_rf, f_rk, p_arr, (rf, rk), days)
 
 
 def step_of(c: CBInput, tp: TreeParam, when: date) -> int:
-    return int(round(yf(c.valuation_date, when) / tp.dt))
+    """일자에 가장 가까운 노드."""
+    return int(round((when - c.valuation_date).days * tp.n / tp.days))
+
+
+def node_date(c: CBInput, tp: TreeParam, i: int) -> date:
+    return c.valuation_date + timedelta(days=round(i * tp.days / tp.n))
 
 
 def refix_dates(c: CBInput) -> list[date]:
@@ -236,9 +274,22 @@ def refix_dates(c: CBInput) -> list[date]:
 
 
 # ---------------------------------------------------------------- 이항트리 (TF + 리픽싱 상태변수)
+def conv_window(c: CBInput, tp: TreeParam) -> tuple[int, int]:
+    """전환 가능 노드 구간: 시작일, 종료일에 가장 가까운 노드."""
+    s0 = max(0, step_of(c, tp, c.conv_start)) if c.conv_start > c.valuation_date else 0
+    return s0, min(tp.n, step_of(c, tp, c.conv_end))
+
+
+def cp_steps(c: CBInput, tp: TreeParam) -> dict:
+    """확정 전환가격 일정 → {노드: 전환가격}."""
+    return {max(0, step_of(c, tp, d)): float(v) for d, v in c.cp_schedule}
+
+
 def price_tree(c: CBInput, *, conversion=True, puts=True, calls=True, refix=True,
-               tp: TreeParam | None = None, record=None) -> dict:
-    """record: 노드값을 기록할 스텝 집합. 기록값은 리픽싱 경로(전환가격 상태)의 조건부 기대값."""
+               tp: TreeParam | None = None, record=None, sep_call=False) -> dict:
+    """record: 노드값을 기록할 스텝 집합. 기록값은 리픽싱 경로(전환가격 상태)의 조건부 기대값.
+    sep_call: 매도청구권을 복합상품과 분리된 별도 옵션(기초자산 = 매도청구권 제외 복합상품가치)으로 평가.
+    이때 calls 인자와 무관하게 복합상품 트리에는 매도청구를 반영하지 않는다."""
     tp = tp or tree_param(c)
     n, u, d = tp.n, tp.u, tp.d
     pa = tp.p_arr
@@ -252,13 +303,16 @@ def price_tree(c: CBInput, *, conversion=True, puts=True, calls=True, refix=True
             s = max(1, step_of(c, tp, dt_))
             cpn[s] = cpn.get(s, 0.0) + coupon_amt(c)
     put_at = option_steps(c, tp, c.puts) if puts else {}
-    call_at = option_steps(c, tp, c.calls) if calls else {}
-    rfx = {step_of(c, tp, x) for x in refix_dates(c)} if refix else set()
-    s_conv0 = max(0, step_of(c, tp, c.conv_start)) if c.conv_start > c.valuation_date else 0
-    s_conv1 = min(n, step_of(c, tp, c.conv_end))
+    call_at = option_steps(c, tp, c.calls) if (calls or sep_call) else {}
+    sc_at, call_at = (call_at, {}) if sep_call else ({}, call_at)
+    sched = cp_steps(c, tp) if (refix and c.cp_schedule) else {}
+    rfx = {step_of(c, tp, x) for x in refix_dates(c)} if (refix and not sched) else set()
+    s_conv0, s_conv1 = conv_window(c, tp)
 
     # 전환가격 상태 집합
     floor = c.initial_cp * c.refix_floor_pct
+    cap = c.initial_cp if c.refix_type == "상하향" else c.current_cp
+    up = c.refix_type == "상하향"
     node_refix = bool(rfx) and c.refix_method == "노드주가"
     first_rfx = min(rfx) if rfx else None
     rfx_state = set() if node_refix else rfx      # 경로의존 방식에서만 상태 전이
@@ -266,22 +320,28 @@ def price_tree(c: CBInput, *, conversion=True, puts=True, calls=True, refix=True
     for s in rfx_state:
         j = np.arange(s + 1)
         S = c.stock_price * u ** j * d ** (s - j)
-        cps.update(np.clip(S, floor, c.current_cp).round(6).tolist())
+        cps.update(np.clip(S, floor, cap).round(6).tolist())
     cps = np.array(sorted(cps))
     K = len(cps)
     k0 = int(np.searchsorted(cps, round(c.current_cp, 6)))
+    sched_cp = [c.current_cp] * (n + 1)
+    for i in range(n + 1):
+        sched_cp[i] = sched.get(i, sched_cp[i - 1] if i else sched.get(0, c.current_cp))
 
     def snap(vals):
         idx = np.searchsorted(cps, np.round(vals, 6))
         return np.clip(idx, 0, K - 1)
 
     def cp_at(i, S):
-        """노드별 적용 전환가격 (m, K). 노드주가 방식은 첫 리픽싱일 이후 max(하한, min(현재 전환가, 노드 주가))."""
+        """노드별 적용 전환가격 (m, K). 노드주가 방식은 첫 리픽싱일 이후 시가로 조정(하한, 한도 적용)."""
+        if sched:
+            return np.full((len(S), 1), sched_cp[i])
         if node_refix and i >= first_rfx:
-            return np.clip(S, floor, c.current_cp)[:, None]
+            return np.clip(S, floor, cap)[:, None] if up else np.clip(S, floor, c.current_cp)[:, None]
         return np.broadcast_to(cps, (len(S), K))
 
-    W = _forward_weights(n, pa, k0, K, c.stock_price, u, d, rfx_state, cps, floor, snap) \
+    new_cp = lambda S: _new_cp(cps, S, floor, cap, up)
+    W = _forward_weights(n, pa, k0, K, c.stock_price, u, d, rfx_state, new_cp, snap) \
         if record and K > 1 else None
     nodes = {} if record else None
 
@@ -294,11 +354,13 @@ def price_tree(c: CBInput, *, conversion=True, puts=True, calls=True, refix=True
     conv = conv_full if (conversion and s_conv1 >= n) else np.zeros((n + 1, K))
     V = np.maximum(conv, red)
     B = np.where(conv > red, 0.0, red)
-    idx = _idx(S, n in rfx_state, cps, floor, snap)
+    C = np.maximum((V - sc_at[n]) if n in sc_at else 0.0, 0.0) * np.ones_like(V) if sc_at else None
+    idx = _idx(S, n in rfx_state, new_cp, snap)
     if record:
         nodes[n] = _node(S, cpn_ * np.ones((1, K)), conv_full, None, V, B,
-                         np.where(conv > red, CONV, MATURITY), idx, W[n] if W else None)
+                         np.where(conv > red, CONV, MATURITY), idx, W[n] if W else None, C)
     V, B = _remap(V, B, idx)
+    C = _remap(C, None, idx)[0] if C is not None else None
 
     for i in range(n - 1, -1, -1):
         j = np.arange(i + 1)
@@ -309,6 +371,10 @@ def price_tree(c: CBInput, *, conversion=True, puts=True, calls=True, refix=True
         Bc = df_b * (p * B[1:] + (1 - p) * B[:-1]) + cpn.get(i, 0.0) * (i > 0)
         Ec = df_r * (p * E1[1:] + (1 - p) * E1[:-1])
         H = Bc + Ec
+        if C is not None:   # 별도 매도청구권: 다음 노드의 자본/부채 가치비중으로 가중한 할인율
+            r_ = np.divide(E1 * tp.f_rf[i] + B * tp.f_rk[i], V, out=np.zeros_like(V), where=V != 0)
+            Cd = C * np.exp(-r_ * tp.dt)
+            Cc = p * Cd[1:] + (1 - p) * Cd[:-1]
         Vn, Bn = H.copy(), Bc.copy()
         code = np.full(H.shape, HOLD)
         cpi = cp_at(i, S)
@@ -332,13 +398,19 @@ def price_tree(c: CBInput, *, conversion=True, puts=True, calls=True, refix=True
             Vn = np.where(hit, conv, Vn)
             Bn = np.where(hit, 0.0, Bn)
             code = np.where(hit, CONV, code)
-        idx = _idx(S, i in rfx_state and i > 0, cps, floor, snap)
+        if C is not None:
+            ex = np.maximum(Vn - sc_at[i] - cpn.get(i, 0.0), 0.0) if i in sc_at else 0.0
+            C = np.maximum(Cc, ex)
+        idx = _idx(S, i in rfx_state and i > 0, new_cp, snap)
         if record:
-            nodes[i] = _node(S, cpi * np.ones((1, K)), conv, H, Vn, Bn, code, idx, W[i] if W else None)
+            nodes[i] = _node(S, cpi * np.ones((1, K)), conv, H, Vn, Bn, code, idx, W[i] if W else None, C)
         V, B = _remap(Vn, Bn, idx)
+        if C is not None:
+            C = _remap(C, None, idx)[0]
 
-    return {"V": float(V[0, k0]), "B": float(B[0, k0]), "tp": tp, "K": K, "nodes": nodes,
-            "steps": {"put": put_at, "call": call_at, "refix": sorted(rfx),
+    return {"V": float(V[0, k0]), "B": float(B[0, k0]), "C": float(C[0, k0]) if C is not None else 0.0,
+            "tp": tp, "K": K, "nodes": nodes,
+            "steps": {"put": put_at, "call": call_at or sc_at, "refix": sorted(rfx) or sorted(sched),
                       "conv": (s_conv0, s_conv1), "coupon": cpn}}
 
 
@@ -346,7 +418,14 @@ def _remap(V, B, idx):
     """V[j,k]: 노드 진입 시 전환가격 상태 k. 리픽싱일이면 조정 후 상태값으로 치환."""
     if idx is None:
         return V, B
-    return np.take_along_axis(V, idx, 1), np.take_along_axis(B, idx, 1)
+    return np.take_along_axis(V, idx, 1), None if B is None else np.take_along_axis(B, idx, 1)
+
+
+def _new_cp(cps, S, floor, cap, up):
+    """리픽싱 후 전환가격 (m, K). 하향: min(현재 상태, max(주가, 하한)), 상하향: 주가를 [하한, 한도]로 제한."""
+    if up:
+        return np.broadcast_to(np.clip(S, floor, cap)[:, None], (len(S), len(cps)))
+    return np.minimum(cps[None, :], np.maximum(S[:, None], floor))
 
 
 # ---------------------------------------------------------------- 노드 기록
@@ -354,15 +433,15 @@ HOLD, CONV, PUT, CALL, MATURITY = 0, 1, 2, 3, 4
 CODE_NAME = {HOLD: "보유", CONV: "전환", PUT: "상환청구", CALL: "매도청구", MATURITY: "만기상환"}
 
 
-def _idx(S, is_refix, cps, floor, snap):
+def _idx(S, is_refix, new_cp, snap):
     if not is_refix:
         return None
-    return snap(np.minimum(cps[None, :], np.maximum(S[:, None], floor)))
+    return snap(new_cp(S))
 
 
-def _node(S, cp, conv, H, V, B, code, idx, w):
+def _node(S, cp, conv, H, V, B, code, idx, w, C=None):
     """노드값(1차원). 경로의존 리픽싱이면 진입 상태 분포 w로 가중평균."""
-    q = {"cp": cp, "conv": conv, "hold": H, "V": V, "B": B, "code": code}
+    q = {"cp": cp, "conv": conv, "hold": H, "V": V, "B": B, "code": code, "sc": C}
     out = {"S": S}
     for k, v in q.items():
         if v is None:
@@ -382,7 +461,7 @@ def _node(S, cp, conv, H, V, B, code, idx, w):
     return out
 
 
-def _forward_weights(n, p, k0, K, S0, u, d, rfx, cps, floor, snap):
+def _forward_weights(n, p, k0, K, S0, u, d, rfx, new_cp, snap):
     """위험중립 전방확률로 노드별 전환가격 상태 분포(조건부 가중치)."""
     P = np.zeros((1, K))
     P[0, k0] = 1.0
@@ -395,7 +474,7 @@ def _forward_weights(n, p, k0, K, S0, u, d, rfx, cps, floor, snap):
             break
         if i in rfx and i > 0:
             S = S0 * u ** j * d ** (i - j)
-            idx = snap(np.minimum(cps[None, :], np.maximum(S[:, None], floor)))
+            idx = snap(new_cp(S))
             Pe = np.zeros_like(P)
             np.add.at(Pe, (np.repeat(j, K), idx.ravel()), P.ravel())
             P = Pe
@@ -408,7 +487,9 @@ def _forward_weights(n, p, k0, K, S0, u, d, rfx, cps, floor, snap):
 
 # ---------------------------------------------------------------- 평가 종합
 def _blend_call(c: CBInput, **kw) -> dict:
-    """매도청구권이 액면의 일부에만 행사 가능한 경우 가중평균."""
+    """매도청구권이 액면의 일부에만 행사 가능한 경우 가중평균. 별도 평가면 매도청구권을 제외한 복합상품가치."""
+    if c.call_type == "별도":
+        return price_tree(c, calls=False, **kw)
     with_call = price_tree(c, calls=True, **kw)
     if not c.calls or c.call_ratio >= 1:
         return with_call
@@ -423,8 +504,9 @@ def valuate(c: CBInput) -> dict:
     sb, cf = straight_bond(c)
     bond_tree = price_tree(c, conversion=False, puts=False, calls=False, refix=False, tp=tp)
     bond_put = price_tree(c, conversion=False, puts=True, calls=False, refix=False, tp=tp)
-    no_call = price_tree(c, calls=False, tp=tp)
-    total = _blend_call(c, tp=tp)
+    sep = c.call_type == "별도" and bool(c.calls)
+    no_call = price_tree(c, calls=False, tp=tp, sep_call=sep)
+    total = no_call if c.call_type == "별도" else _blend_call(c, tp=tp)
     no_refix = _blend_call(c, refix=False, tp=tp)
 
     put_val = bond_put["V"] - sb   # 트리 이산화 차이는 상환가치에 흡수(합계 일치)
@@ -444,6 +526,8 @@ def valuate(c: CBInput) -> dict:
         "전환가능주식수": c.face / c.current_cp,
         "만기상환금액": maturity_redemption(c),
     }
+    if sep:   # 제3자 지정 매도청구권: 복합상품과 별도 파생상품(발행회사 또는 지정인 자산), 행사비율 적용
+        res["별도 매도청구권가치"] = c.call_ratio * no_call["C"]
     return {"res": res, "tp": tp, "cf": cf, "steps": total["steps"], "K": total["K"]}
 
 
@@ -466,10 +550,15 @@ def build_trees(c: CBInput) -> dict:
     """모든 노드(0 ~ 만기)의 주가, 전환가격, 전환가치, 보유가치, 전체가치, 자본요소, 부채요소, 행사판단.
     만기 노드부터 거꾸로 역산한 값을 그대로 기록한다."""
     tp = tree_param(c)
-    wc = price_tree(c, calls=True, tp=tp, record=True)
+    sep = c.call_type == "별도"
+    wc = price_tree(c, calls=not sep, sep_call=sep and bool(c.calls), tp=tp, record=True)
     nodes = wc["nodes"]
     r = c.call_ratio if c.calls else 1.0
-    if c.calls and r < 1:
+    if sep:
+        for nd in nodes.values():
+            if nd["sc"] is not None:
+                nd["sc"] = r * nd["sc"]
+    elif c.calls and r < 1:
         nc = price_tree(c, calls=False, tp=tp, record=True)["nodes"]
         for i, nd in nodes.items():
             for k in ("V", "B", "hold"):
@@ -477,7 +566,7 @@ def build_trees(c: CBInput) -> dict:
                     nd[k] = r * nd[k] + (1 - r) * nc[i][k]
             nd["E"] = nd["V"] - nd["B"]
     return {"tp": tp, "nodes": nodes, "call_ratio": r, "steps": wc["steps"], "K": wc["K"],
-            "dates": [c.valuation_date + relativedelta(days=round(i * tp.dt * 365)) for i in range(tp.n + 1)]}
+            "dates": [node_date(c, tp, i) for i in range(tp.n + 1)]}
 
 
 def bond_schedule(c: CBInput) -> dict:

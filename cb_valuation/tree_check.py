@@ -10,7 +10,7 @@ from __future__ import annotations
 import numpy as np
 from openpyxl import load_workbook
 
-from .engine import CBInput, build_trees, step_of, tree_param
+from .engine import CBInput, build_trees, conv_window, tree_param
 
 KEYS = {"V": ["전체가치", "복합"], "E": ["지분가치", "자본"], "B": ["부채가치", "부채"],
         "S": ["주가", "stock"], "conv": ["전환가치"]}
@@ -137,5 +137,4 @@ def consistency(c: CBInput, ext: dict, tol=1.0, limit=300) -> dict:
 def tr_steps(c, tp):
     from .engine import price_tree
     return price_tree(c, conversion=False, puts=True, calls=True, refix=False, tp=tp)["steps"] | {
-        "conv": (max(0, step_of(c, tp, c.conv_start)) if c.conv_start > c.valuation_date else 0,
-                 min(tp.n, step_of(c, tp, c.conv_end)))}
+        "conv": conv_window(c, tp)}

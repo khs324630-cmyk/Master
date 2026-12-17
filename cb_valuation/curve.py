@@ -15,6 +15,7 @@ class Curve:
         self.z = np.asarray(z, float)[o]
         self.name = name
         self.src = src or []        # 붓스트래핑 내역(표시용)
+        self.extrap = "수평"         # 첫 테너 이전: 수평 / 선형
 
     # ---------------------------------------------------------- 생성
     @classmethod
@@ -91,7 +92,11 @@ class Curve:
 
     # ---------------------------------------------------------- 조회
     def zero(self, t):
-        return np.interp(t, self.t, self.z)
+        z = np.interp(t, self.t, self.z)
+        if self.extrap == "선형" and len(self.t) > 1:   # 첫 두 점을 잇는 직선으로 단기 구간 연장
+            slope = (self.z[1] - self.z[0]) / (self.t[1] - self.t[0])
+            z = np.where(np.asarray(t) < self.t[0], self.z[0] + (np.asarray(t) - self.t[0]) * slope, z)
+        return z
 
     def df(self, t):
         t = np.asarray(t, float)
@@ -109,4 +114,5 @@ class Curve:
 
     def shift(self, dr):
         c = Curve(self.t, self.z + dr, self.name, self.src)
+        c.extrap = self.extrap
         return c

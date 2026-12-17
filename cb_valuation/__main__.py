@@ -5,6 +5,8 @@
   python -m cb_valuation auto 보고서.pdf 결과.xlsx         PDF 추출부터 평가까지 한 번에
   python -m cb_valuation compare 입력.xlsx 외부트리.xlsx 결과.xlsx
                                                     평가 + 평가기관 트리(전체/지분/부채가치 등) 노드 대조, 정합성 점검
+  python -m cb_valuation ext 외부평가.xlsx 결과.xlsx       외부 평가 프로그램 엑셀(계약서, Time Rates, 복합상품 시트)의 조건과
+                                                    계산 규칙으로 재계산하고 그 프로그램 결과(종합 시트, 1좌 환산)와 비교
 """
 import sys
 from pathlib import Path
@@ -30,7 +32,14 @@ def _run(inp, out, log=None, ext=None):
     for k, v in res["res"].items():
         tot = "" if k in ("전환가능주식수",) else f"{v * n:>22,.0f}"
         print(f"{k:<24}{v:>16,.2f}{tot}")
+    if res.get("질의서"):
+        print("보고서 금액과 차이가 있어 질의서 시트를 작성")
     print(f"결과 저장: {out}")
+
+
+def _is_ext(path):
+    from .ext_model import is_ext_model
+    return str(path).lower().endswith(".xlsx") and is_ext_model(path)
 
 
 def main(argv):
@@ -40,6 +49,8 @@ def main(argv):
         print(f"템플릿 생성: {argv[1]}")
     elif cmd == "pdf" and len(argv) >= 3:
         _extract(argv[1], argv[2])
+    elif cmd == "run" and len(argv) >= 3 and _is_ext(argv[1]):
+        main(["ext"] + argv[1:])
     elif cmd == "run" and len(argv) >= 3:
         from openpyxl import load_workbook
         wb = load_workbook(argv[1], data_only=True)
@@ -51,6 +62,13 @@ def main(argv):
         _run(argv[1], argv[2], log)
     elif cmd == "compare" and len(argv) >= 4:
         _run(argv[1], argv[3], None, argv[2])
+    elif cmd == "ext" and len(argv) >= 3:
+        from .ext_model import load, to_template
+        c, info = load(argv[1])
+        inp = str(Path(argv[2]).with_name(Path(argv[2]).stem + "_입력.xlsx"))
+        to_template(c, inp)
+        print(f"입력 파일 생성: {inp} (외부 프로그램 주당 권면 {info['주당발행금액']:,.0f}원, 노드 {info['노드 수']}개)")
+        _run(inp, argv[2])
     elif cmd == "auto" and len(argv) >= 3:
         inp = str(Path(argv[2]).with_name(Path(argv[2]).stem + "_입력.xlsx"))
         ex = _extract(argv[1], inp)

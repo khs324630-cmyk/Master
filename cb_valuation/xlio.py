@@ -3,14 +3,13 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from dateutil.relativedelta import relativedelta
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from .engine import CBInput, OptionDate, refix_dates, sensitivity, valuate, option_price
 
-FONT = "Noto Sans KR"
+FONT = "맑은 고딕"
 NUM = "#,##0;[Red](#,##0);-"
 NUM2 = "#,##0.00;[Red](#,##0.00);-"
 PCT = "0.00%;[Red](0.00%);-"
@@ -48,7 +47,8 @@ FIELDS = [
     ("rate_mode", "단일 수익률 복리방식", "t", "연속복리", "커브 미사용 또는 현물이자율 입력 시: 연복리 / 연속복리"),
     ("할인율 커브", None),
     ("use_curve", "금리커브 사용", "t", "Y", "Y=금리커브 시트 적용, N=단일 수익률"),
-    ("curve_type", "커브 금리 형태", "t", "만기수익률", "만기수익률(붓스트래핑) / 현물이자율"),
+    ("curve_type", "커브 금리 형태", "t", "만기수익률", "만기수익률(붓스트래핑) / 현물이자율 / 무위험 현물이자율(위험할인만 붓스트래핑)"),
+    ("curve_extrap", "첫 테너 이전 구간", "t", "수평", "수평 / 선형(첫 두 점 직선 연장)"),
     ("rf_cpn_months", "무위험 커브 이표주기(개월)", "i", 6, "국고채 6개월"),
     ("risky_cpn_months", "위험할인 커브 이표주기(개월)", "i", 3, "회사채 3개월"),
     ("bootstrap_method", "붓스트래핑 보간", "t", "logDF선형", "logDF선형(테너 사이 포워드 일정) / 수익률선형"),
@@ -60,8 +60,11 @@ FIELDS = [
     ("refix_floor_pct", "리픽싱 하한(최초 전환가 대비)", "p", 0.70, ""),
     ("refix_months", "리픽싱 주기(개월)", "i", 3, "0=리픽싱 없음"),
     ("refix_start", "최초 리픽싱일", "d", date(2025, 6, 20), "비우면 발행일+주기"),
+    ("refix_type", "리픽싱 방향", "t", "하향", "하향 / 상하향(최초 전환가 한도 내에서 시가로 재조정)"),
     ("이항트리", None),
     ("steps_per_year", "연간 노드 수", "i", 365, "일별=365, 월별=12"),
+    ("step_days", "노드 간격(일)", "i", None, "비우면 연간 노드 수 적용. 7=주간(노드 수 = 잔존일수/7 내림)"),
+    ("day_count", "할인기간 일수계산", "t", "ACT/365", "ACT/365 / 30/360(금리 조회는 경과일/365)"),
     ("use_report_tree", "보고서 u,d,p 사용", "t", "N", "Y/N"),
     ("u_report", "주가상승계수(u, 보고서)", "r", None, ""),
     ("d_report", "주가하락계수(d, 보고서)", "r", None, ""),
@@ -72,10 +75,12 @@ FIELDS = [
     ("refix_method", "리픽싱 반영 방식", "t", "경로의존", "경로의존 / 노드주가(노드 주가로 단순 조정)"),
     ("매도청구권", None),
     ("call_ratio", "매도청구권 행사비율(액면 대비)", "p", 0.30, "옵션일정 시트에 일자 입력"),
+    ("call_type", "매도청구권 평가 방식", "t", "내재", "내재(복합상품 안에서 행사) / 별도(제3자 지정, 복합상품과 분리된 옵션)"),
 ]
 
 REPORT_ITEMS = ["주채무가치", "상환가치(조기상환청구권)", "전환가치(전환권)",
-                "매도청구권가치", "복합금융상품가치"]
+                "매도청구권가치", "복합금융상품가치", "별도 매도청구권가치"]
+SEP_LABEL = "별도 매도청구권가치(제3자 지정, 별도 파생상품)"
 
 def _font(size=8, bold=False, color="000000"):
     return Font(name=FONT, size=size, bold=bold, color=color)
@@ -166,13 +171,14 @@ def make_template(path, values=None, opts=None, report=None, notes=None, log=Non
     _finish(ws, [16, 30, 40, 40])
 
     ws = wb.create_sheet("옵션일정")
-    _title(ws, "조기상환청구권 및 매도청구권 일정", "상환율을 입력하면 우선 적용, 비우면 수익률(보장수익률 복리방식)로 계산")
+    _title(ws, "조기상환청구권, 매도청구권, 전환가격 일정",
+           "상환율을 입력하면 우선 적용, 비우면 수익률(보장수익률 복리방식)로 계산. 구분이 전환가격이면 상환율 칸에 조정 후 전환가격(원) 입력")
     _head(ws, 4, ["구분", "행사일(기간 행사 시 시작일)", "상환율(액면 대비)", "수익률(YTP, YTC)", "행사종료일(언제든지 행사)"])
     for i, row in enumerate(_opt_samples() if opts is None else opts):
         k, d, pr, y = row[:4]
         _cell(ws, 5 + i, 1, k)
         _cell(ws, 5 + i, 2, d, DATE, align="center")
-        _cell(ws, 5 + i, 3, pr, RAT)
+        _cell(ws, 5 + i, 3, pr, NUM2 if "전환가" in k else RAT)
         _cell(ws, 5 + i, 4, y, PCT)
         _cell(ws, 5 + i, 5, row[4] if len(row) > 4 else None, DATE, align="center")
     _finish(ws, [18, 24, 18, 18, 24])
@@ -278,13 +284,22 @@ def read_input(path) -> CBInput:
             if b not in (None, ""):
                 kw["risky_curve"].append((float(t), float(b)))
     kw["refix_floor_pct"] = kw.get("refix_floor_pct") or 0.0
+    kw["step_days"] = kw.get("step_days") or 0
+    kw["day_count"] = kw.get("day_count") or "ACT/365"
+    kw["curve_extrap"] = kw.get("curve_extrap") or "수평"
+    kw["refix_type"] = kw.get("refix_type") or "하향"
+    kw["call_type"] = kw.get("call_type") or "내재"
     kw["issue_price_pct"] = kw.get("issue_price_pct") or 1.0
 
-    puts, calls = [], []
+    puts, calls, sched = [], [], []
     ws = wb["옵션일정"]
     for r in range(5, ws.max_row + 1):
         kind, d = ws.cell(r, 1).value, _to_date(ws.cell(r, 2).value)
         if not kind or not d:
+            continue
+        if "전환가" in kind:
+            if ws.cell(r, 3).value not in (None, ""):
+                sched.append((d, float(ws.cell(r, 3).value)))
             continue
         o = OptionDate(d, ws.cell(r, 3).value or None, ws.cell(r, 4).value, _to_date(ws.cell(r, 5).value))
         (puts if "조기" in kind or "풋" in kind else calls).append(o)
@@ -293,7 +308,7 @@ def read_input(path) -> CBInput:
     for r in range(5, ws.max_row + 1):
         if ws.cell(r, 1).value and ws.cell(r, 2).value not in (None, ""):
             rep[ws.cell(r, 1).value] = float(ws.cell(r, 2).value)
-    return CBInput(puts=puts, calls=calls, report=rep, **kw)
+    return CBInput(puts=puts, calls=calls, report=rep, cp_schedule=sched, **kw)
 
 
 # ---------------------------------------------------------------- 결과
@@ -338,6 +353,16 @@ def write_result(c: CBInput, path, log=None, ext=None):
         _cell(ws, r, 6, f'=IF(OR(D{r}="",D{r}=0),"",E{r}/D{r})', PCT, lvl == 2, fill)
         _cell(ws, r, 7, f"=B{r}*{nunit:.10g}", NUM, lvl == 2, fill)
         r += 1
+    if "별도 매도청구권가치" in res:   # 복합상품 합계와 별도로 표시
+        rv = c.report.get("별도 매도청구권가치")
+        _cell(ws, r, 1, SEP_LABEL)
+        _cell(ws, r, 2, rnd(res["별도 매도청구권가치"]), NUMX)
+        _cell(ws, r, 3, f"=B{r}/{c.face}", PCT)
+        _cell(ws, r, 4, rv, NUMX)
+        _cell(ws, r, 5, f'=IF(D{r}="","",B{r}-D{r})', NUMX)
+        _cell(ws, r, 6, f'=IF(OR(D{r}="",D{r}=0),"",E{r}/D{r})', PCT)
+        _cell(ws, r, 7, f"=B{r}*{nunit:.10g}", NUM)
+        r += 1
     r += 1
     _head(ws, r, ["참고 지표", "금액"])
     ref = [("부채요소(TF)", res["부채요소(TF)"], NUMX), ("자본요소(TF)", res["자본요소(TF)"], NUMX),
@@ -354,7 +379,8 @@ def write_result(c: CBInput, path, log=None, ext=None):
     notes = [
         "평가모형: Tsiveriotis-Fernandes 이항모형(부채요소는 위험할인율, 자본요소는 무위험이자율로 할인)",
         "상환가치 = (사채+조기상환청구권) - 주채무가치, 전환가치 = (사채+풋+전환권) - (사채+풋)",
-        "매도청구권가치 = 전체가치 - 매도청구권 제외 가치(보유자 입장에서 차감 항목), 행사비율로 가중",
+        "매도청구권가치 = 전체가치 - 매도청구권 제외 가치(보유자 입장에서 차감 항목), 행사비율로 가중" if c.call_type != "별도" else
+        "별도 매도청구권 = 매도청구권 제외 복합상품가치를 기초로 한 미국형 옵션 x 행사비율(할인율은 노드별 자본/부채 가치비중 가중)",
         "리픽싱은 전환가격을 상태변수로 두어 경로별 하향조정(하한 적용)을 반영",
     ]
     for t in notes:
@@ -383,7 +409,11 @@ def write_result(c: CBInput, path, log=None, ext=None):
         ("최초 전환가격", c.initial_cp, None, NUM, ""),
         ("현재 전환가격", c.current_cp, None, NUM, ""),
         ("리픽싱 하한가격", c.initial_cp * c.refix_floor_pct, None, NUM, f"최초 전환가의 {c.refix_floor_pct:.0%}"),
-        ("노드 수", tp.n, None, "#,##0", ""),
+        ("노드 수", tp.n, None, "#,##0", f"노드 간격 {c.step_days}일" if c.step_days else f"연 {c.steps_per_year}회"),
+        ("할인기간 일수계산", c.day_count, None, None, "금리 조회는 경과일/365" if c.day_count == "30/360" else ""),
+        ("첫 테너 이전 구간", c.curve_extrap, None, None, ""),
+        ("리픽싱 방향", "확정 전환가격 일정" if c.cp_schedule else c.refix_type, None, None, ""),
+        ("매도청구권 평가 방식", c.call_type if c.calls else "해당 없음", None, None, ""),
         ("노드 간격(dt, 년)", tp.dt, None, "0.000000", ""),
         ("주가상승계수(u)", tp.u, tp.u_calc, RAT, "보고서 값 사용" if c.use_report_tree else "CRR"),
         ("주가하락계수(d)", tp.d, tp.d_calc, RAT, ""),
@@ -444,7 +474,14 @@ def write_result(c: CBInput, path, log=None, ext=None):
                 _cell(ws, r, 4, amt / c.face, RAT)
                 _cell(ws, r, 5, rnd(amt), NUMX)
                 r += 1
-    for d in refix_dates(c):
+    for d, v in c.cp_schedule:
+        _cell(ws, r, 1, "전환가격(확정 일정)")
+        _cell(ws, r, 2, d, DATE, align="center")
+        _cell(ws, r, 3, step_of(c, tp, d), "#,##0")
+        _cell(ws, r, 4, None)
+        _cell(ws, r, 5, v, NUM2)
+        r += 1
+    for d in ([] if c.cp_schedule else refix_dates(c)):
         _cell(ws, r, 1, "리픽싱")
         _cell(ws, r, 2, d, DATE, align="center")
         _cell(ws, r, 3, step_of(c, tp, d), "#,##0")
@@ -471,6 +508,8 @@ def write_result(c: CBInput, path, log=None, ext=None):
     _finish(ws, [16] + [16] * len(sen["vol"]), landscape=True)
 
     write_bond_schedule(wb, c)
+    from .inquiry import write_inquiry
+    out["질의서"] = write_inquiry(wb, c, res, tp, log, K=out["K"]) is not None
     if ext:
         write_compare(wb, c, ext)
     if c.tree_output:
@@ -493,6 +532,7 @@ TREES = [
     ("트리_지분가치", "지분가치(자본요소)", "E", NUM2, "주식으로 회수되는 부분"),
     ("트리_부채가치", "부채가치(부채요소)", "B", NUM2, "현금으로 회수되는 부분"),
     ("트리_행사판단", "행사판단", "code", None, "노드별 보유자 의사결정"),
+    ("트리_별도매도청구권", "별도 매도청구권", "sc", NUM2, "max(복합상품가치 - 매도청구가격, 보유가치) x 행사비율, 가치비중 할인"),
 ]
 
 
@@ -519,7 +559,7 @@ def write_trees(wb, c: CBInput):
     cols = _tree_cols(c.tree_range, n)
     rng = "전체 시점" if len(cols) == n + 1 else "출력 시점 " + c.tree_range
     for sheet, label, key, fmt, desc in TREES:
-        if key == "cp" and c.refix_months <= 0:
+        if (key == "cp" and c.refix_months <= 0 and not c.cp_schedule) or nodes[0].get(key) is None:
             continue
         ws = wb.create_sheet(sheet)
         _title(ws, f"{label} 트리(1좌 {c.face:,.0f}원 기준)", f"{desc}. 만기 노드에서 평가기준일까지 역산, 노드 {n:,}단계({rng}), 열은 시점, 행은 하락 횟수")
@@ -542,7 +582,7 @@ def write_trees(wb, c: CBInput):
                 if key == "code":
                     cell.value = CODE_NAME[int(v)]
                 else:
-                    cell.value = float(v)
+                    cell.value = round(float(v), 2)     # 표시 자릿수로 저장(파일 용량 축소)
                     cell.number_format = fmt
                 cell.font = f8
                 cell.border = BORDER
@@ -568,7 +608,7 @@ def _tree_cols(spec, n):
 
 def write_bond_schedule(wb, c: CBInput):
     """시점별 주계약(일반사채) 가치, 조기상환청구권 보유/행사가치, 할인계수, 포워드이자율, 위험중립확률."""
-    from .engine import bond_schedule, tree_param
+    from .engine import bond_schedule, node_date, tree_param
     bs = bond_schedule(c)
     tp = tree_param(c)
     n = tp.n
@@ -580,7 +620,7 @@ def write_bond_schedule(wb, c: CBInput):
             ("선도할인계수(위험)", bs["fdf"], "0.00000000"), ("위험할인 포워드", bs["rk_fwd"], "0.0000%"),
             ("자본요소 할인 포워드", bs["rf_fwd"], "0.0000%"), ("위험중립확률(p)", bs["p"], RAT)]
     _head(ws, 4, ["구분"] + list(range(n + 1)))
-    dates = [c.valuation_date + relativedelta(days=round(i * tp.dt * 365)) for i in range(n + 1)]
+    dates = [node_date(c, tp, i) for i in range(n + 1)]
     _cell(ws, 5, 1, "일자", bold=True, align="center")
     for i in range(n + 1):
         _cell(ws, 5, 2 + i, dates[i], DATE, align="center")
@@ -631,7 +671,8 @@ def write_curves(wb, c: CBInput, tp):
         if d1 >= c.maturity_date:
             break
         t1, t2 = (d1 - c.valuation_date).days / 365, min((d2 - c.valuation_date).days / 365, T)
-        i1, i2 = int(round(t1 / tp.dt)), max(int(round(t2 / tp.dt)), int(round(t1 / tp.dt)) + 1)
+        i1 = min(tp.n - 1, round((d1 - c.valuation_date).days * tp.n / tp.days))
+        i2 = max(min(tp.n, round((d2 - c.valuation_date).days * tp.n / tp.days)), i1 + 1)
         _cell(ws, r, 1, d1, DATE, align="center")
         _cell(ws, r, 2, d2, DATE, align="center")
         _cell(ws, r, 3, round(t1, 6), "0.0000")

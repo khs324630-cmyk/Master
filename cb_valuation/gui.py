@@ -12,7 +12,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from cb_valuation.__main__ import main as cli
 
-FONT = ("Noto Sans KR", 9)
+FONT = ("맑은 고딕", 9)
 
 
 class App(tk.Tk):
@@ -25,11 +25,11 @@ class App(tk.Tk):
         frm = ttk.Frame(self, padding=12)
         frm.pack(fill="both", expand=True)
         rows = [("보고서 PDF", "pdf", "open", [("PDF", "*.pdf")]),
-                ("입력 파일", "inp", "save", [("Excel", "*.xlsx")]),
+                ("입력/외부평가 엑셀", "inp", "save", [("Excel", "*.xlsx")]),
                 ("외부 트리(선택)", "ext", "open", [("Excel", "*.xlsx")]),
                 ("결과 파일", "out", "save", [("Excel", "*.xlsx")])]
         for r, (lab, key, mode, ft) in enumerate(rows):
-            ttk.Label(frm, text=lab, width=14).grid(row=r, column=0, sticky="w", pady=3)
+            ttk.Label(frm, text=lab, width=16).grid(row=r, column=0, sticky="w", pady=3)
             ttk.Entry(frm, textvariable=self.vars[key], width=70).grid(row=r, column=1, sticky="we")
             ttk.Button(frm, text="찾기", width=6,
                        command=lambda k=key, m=mode, f=ft: self.pick(k, m, f)).grid(row=r, column=2, padx=4)
@@ -51,7 +51,9 @@ class App(tk.Tk):
         self.after(200, self.poll)
         self.write("사용 순서: PDF를 선택해 2번으로 입력 파일 생성, 입력 파일을 엑셀에서 확인/수정 후 저장, 3번 평가 실행.\n"
                    "보고서 PDF가 없으면 1번으로 빈 템플릿을 만들어 직접 입력.\n"
-                   "평가기관 트리 백데이터가 있으면 외부 트리에 선택 후 4번 실행.\n\n")
+                   "평가기관 트리 백데이터가 있으면 외부 트리에 선택 후 4번 실행.\n"
+                   "외부 평가 프로그램 엑셀(계약서, Time Rates, 복합상품 시트)은 입력 파일에 그대로 지정하고 3번 실행.\n"
+                   "보고서 금액과 재계산이 다르면 결과 파일에 질의서 시트가 생성됨.\n\n")
 
     def pick(self, key, mode, ft):
         f = (filedialog.askopenfilename if mode == "open" else filedialog.asksaveasfilename)(
