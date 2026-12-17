@@ -28,7 +28,8 @@ FIELDS = [
     ("valuation_date", "평가기준일", "d", date(2026, 12, 31), ""),
     ("issue_date", "발행일", "d", date(2025, 3, 20), ""),
     ("maturity_date", "만기일", "d", date(2028, 3, 20), ""),
-    ("face", "보유 액면총액", "n", 3_000_000_000, "원"),
+    ("face", "보유 액면총액", "n", 3_000_000_000, "원(발행금액 또는 보유 액면)"),
+    ("unit", "평가 단위(1좌 권면)", "n", 10_000, "결과와 트리는 1좌 기준 금액. 좌수 = 액면총액 / 1좌 권면"),
     ("issue_price_pct", "발행가(액면 대비)", "p", 1.0, "참고용"),
     ("사채조건", None),
     ("coupon_rate", "표면이자율", "p", 0.0, ""),
@@ -187,7 +188,7 @@ def make_template(path, values=None, opts=None, report=None, notes=None, log=Non
     _finish(ws, [12, 18, 18])
 
     ws = wb.create_sheet("보고서결과")
-    _title(ws, "평가보고서 결과(비교용)", "보유 액면총액 기준 금액 입력")
+    _title(ws, "평가보고서 결과(비교용)", "1좌(평가 단위 권면, 보통 10,000원) 기준 금액 입력. 보고서 평가결과 요약 표의 금액")
     _head(ws, 4, ["항목", "보고서 금액"])
     for i, k in enumerate(REPORT_ITEMS):
         _cell(ws, 5 + i, 1, k)
@@ -258,6 +259,7 @@ def read_input(path) -> CBInput:
     kw["dividend_yield"] = kw.get("dividend_yield") or 0.0
     kw["coupon_rate"] = kw.get("coupon_rate") or 0.0
     kw["call_ratio"] = 1.0 if kw.get("call_ratio") is None else kw["call_ratio"]
+    kw["unit"] = kw.get("unit") or 10000.0
     kw["rate_mode"] = kw.get("rate_mode") or "연속복리"
     kw["use_curve"] = str(kw.get("use_curve") or "N").upper().startswith("Y")
     kw["curve_type"] = kw.get("curve_type") or "만기수익률"
@@ -295,16 +297,27 @@ def read_input(path) -> CBInput:
 
 
 # ---------------------------------------------------------------- 결과
+def per_unit(c: CBInput) -> tuple[CBInput, float]:
+    """1좌(평가 단위 권면) 기준 입력과 좌수. 평가, 트리, 민감도는 모두 1좌 기준으로 계산."""
+    from dataclasses import replace
+    unit = c.unit or c.face
+    return replace(c, face=unit), c.face / unit
+
+
 def write_result(c: CBInput, path, log=None, ext=None):
+    total_face = c.face
+    c, nunit = per_unit(c)
     out = valuate(c)
+    out["좌수"] = nunit
     res, tp, cf = out["res"], out["tp"], out["cf"]
     wb = Workbook()
 
     # 1. 평가결과
     ws = wb.active
     ws.title = "평가결과"
-    _title(ws, f"{c.name} 공정가치 평가 검토", f"평가기준일 {c.valuation_date:%Y-%m-%d}, 보유 액면총액 {c.face:,.0f}원, 보유자 관점")
-    _head(ws, 4, ["구분", "재계산", "액면 대비", "보고서", "차이", "차이율"])
+    _title(ws, f"{c.name} 공정가치 평가 검토",
+           f"평가기준일 {c.valuation_date:%Y-%m-%d}, 1좌({c.face:,.0f}원) 기준, 액면총액 {total_face:,.0f}원 = {nunit:,.0f}좌, 보유자 관점")
+    _head(ws, 4, ["구분", "재계산(1좌)", "액면 대비", "보고서(1좌)", "차이", "차이율", "총액 환산(재계산 x 좌수)"])
     rows = [("주채무가치", 1), ("상환가치(조기상환청구권)", 1), ("전환가치(전환권)", 1),
             ("매도청구권가치", 1), ("복합금융상품가치", 2)]
     r = 5
@@ -323,6 +336,7 @@ def write_result(c: CBInput, path, log=None, ext=None):
             _cell(ws, r, 4, rv, NUMX)
         _cell(ws, r, 5, f'=IF(D{r}="","",B{r}-D{r})', NUMX, lvl == 2, fill)
         _cell(ws, r, 6, f'=IF(OR(D{r}="",D{r}=0),"",E{r}/D{r})', PCT, lvl == 2, fill)
+        _cell(ws, r, 7, f"=B{r}*{nunit:.10g}", NUM, lvl == 2, fill)
         r += 1
     r += 1
     _head(ws, r, ["참고 지표", "금액"])
@@ -346,7 +360,7 @@ def write_result(c: CBInput, path, log=None, ext=None):
     for t in notes:
         ws.cell(r, 1, t).font = _font(8)
         r += 1
-    _finish(ws, [36, 18, 12, 18, 16, 10])
+    _finish(ws, [36, 16, 12, 16, 14, 10, 20])
 
     # 2. 가정
     ws = wb.create_sheet("평가가정")
@@ -397,16 +411,16 @@ def write_result(c: CBInput, path, log=None, ext=None):
     for row in cf:
         _cell(ws, r, 1, row["일자"], DATE, align="center")
         _cell(ws, r, 2, row["구분"])
-        _cell(ws, r, 3, round(row["금액"]), NUM)
+        _cell(ws, r, 3, rnd(row["금액"]), NUMX)
         _cell(ws, r, 4, round(row["기간(년)"], 8), "0.0000")
         _cell(ws, r, 5, round(row["현물이자율"], 10), "0.0000%")
         _cell(ws, r, 6, f"=EXP(-E{r}*D{r})", RAT)
-        _cell(ws, r, 7, f"=C{r}*F{r}", NUM)
+        _cell(ws, r, 7, f"=C{r}*F{r}", NUMX)
         r += 1
     _cell(ws, r, 1, "합계", bold=True, fill=SUM_FILL, size=9)
     for col in range(2, 7):
-        _cell(ws, r, col, f"=SUM(C5:C{r-1})" if col == 3 else None, NUM, True, SUM_FILL)
-    _cell(ws, r, 7, f"=SUM(G5:G{r-1})", NUM, True, SUM_FILL)
+        _cell(ws, r, col, f"=SUM(C5:C{r-1})" if col == 3 else None, NUMX, True, SUM_FILL)
+    _cell(ws, r, 7, f"=SUM(G5:G{r-1})", NUMX, True, SUM_FILL)
     _finish(ws, [14, 12, 18, 10, 12, 12, 18])
 
     write_curves(wb, c, tp)
@@ -428,7 +442,7 @@ def write_result(c: CBInput, path, log=None, ext=None):
                 _cell(ws, r, 2, d, DATE, align="center")
                 _cell(ws, r, 3, step_of(c, tp, d), "#,##0")
                 _cell(ws, r, 4, amt / c.face, RAT)
-                _cell(ws, r, 5, round(amt), NUM)
+                _cell(ws, r, 5, rnd(amt), NUMX)
                 r += 1
     for d in refix_dates(c):
         _cell(ws, r, 1, "리픽싱")
@@ -441,7 +455,7 @@ def write_result(c: CBInput, path, log=None, ext=None):
     _cell(ws, r, 2, c.maturity_date, DATE, align="center")
     _cell(ws, r, 3, tp.n, "#,##0")
     _cell(ws, r, 4, res["만기상환금액"] / c.face, RAT)
-    _cell(ws, r, 5, round(res["만기상환금액"]), NUM)
+    _cell(ws, r, 5, rnd(res["만기상환금액"]), NUMX)
     _finish(ws, [16, 14, 10, 18, 18])
 
     # 5. 민감도
@@ -453,7 +467,7 @@ def write_result(c: CBInput, path, log=None, ext=None):
         _cell(ws, 5 + i, 1, f"{dr * 100:+.2f}%p" if dr else "기준", align="center")
         for j, v in enumerate(row):
             base = sen["rate"][i] == 0 and sen["vol"][j] == 0
-            _cell(ws, 5 + i, 2 + j, round(v), NUM, base, SUM_FILL if base else None)
+            _cell(ws, 5 + i, 2 + j, rnd(v), NUMX, base, SUM_FILL if base else None)
     _finish(ws, [16] + [16] * len(sen["vol"]), landscape=True)
 
     write_bond_schedule(wb, c)
@@ -508,7 +522,7 @@ def write_trees(wb, c: CBInput):
         if key == "cp" and c.refix_months <= 0:
             continue
         ws = wb.create_sheet(sheet)
-        _title(ws, f"{label} 트리", f"{desc}. 만기 노드에서 평가기준일까지 역산, 노드 {n:,}단계({rng}), 열은 시점, 행은 하락 횟수")
+        _title(ws, f"{label} 트리(1좌 {c.face:,.0f}원 기준)", f"{desc}. 만기 노드에서 평가기준일까지 역산, 노드 {n:,}단계({rng}), 열은 시점, 행은 하락 횟수")
         _head(ws, 4, ["시점"] + cols)
         _cell(ws, 5, 1, "일자", bold=True, align="center")
         _cell(ws, 6, 1, "이벤트", bold=True, align="center")

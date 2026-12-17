@@ -86,7 +86,12 @@ def _date2(s):
     return d[1] if len(d) > 1 else None
 
 
-PARSERS = {"d": _date, "d2": _date2, "p": _pct, "n": _amount, "r": _ratio, "m": _months}
+def _date_last(s):
+    d = _dates(s)
+    return d[-1] if d else None
+
+
+PARSERS = {"d": _date, "d2": _date2, "de": _date_last, "p": _pct, "n": _amount, "r": _ratio, "m": _months}
 
 
 # ---------------------------------------------------------------- 필드 사전
@@ -99,21 +104,21 @@ SPEC = [
     ("issue_price_pct", "발행가(액면 대비)", "p", ["발행가액", "발행가"]),
     ("coupon_rate", "표면이자율", "p", ["표면이자율", "표면금리", "표면이율", "쿠폰"]),
     ("coupon_months", "이자지급 주기(개월)", "m", ["이자지급방법", "이자지급 방법", "이자지급기일", "이자지급"]),
-    ("guaranteed_yield", "만기보장수익률", "p", ["만기보장수익률", "만기 보장 수익률", "만기이자율", "만기수익률"]),
+    ("guaranteed_yield", "만기보장수익률", "p", ["만기보장수익률", "만기 보장 수익률", "보장수익률", "보장이율", "만기이자율", "만기수익률"]),
     ("redemption_pct", "만기상환율(액면 대비)", "p", ["만기상환율", "만기 상환율", "만기상환금액", "원금의"]),
     ("stock_price", "기초자산 주가", "n", ["평가기준일 주가", "평가기준일 종가", "기준주가", "기초자산 가격", "기초자산가격", "현재 주가", "현재주가", "보통주 종가", "종가", "주가"]),
     ("volatility", "변동성", "p", ["주가변동성", "주가 변동성", "역사적 변동성", "변동성"]),
     ("dividend_yield", "배당수익률", "p", ["배당수익률", "배당률"]),
     ("rf", "무위험이자율(rf)", "p", ["무위험이자율", "무위험 이자율", "무위험수익률", "무위험 수익률", "무위험할인율"]),
     ("risky_rate", "위험할인율(YTM)", "p", ["위험조정할인율", "위험 조정 할인율", "위험할인율", "신용위험 반영 할인율", "신용위험조정", "YTM", "회사채 수익률", "할인율"]),
-    ("initial_cp", "최초 전환가격", "n", ["최초 전환가액", "최초 전환가격", "최초전환가액", "발행 당시 전환가액", "발행시 전환가액", "전환가액", "전환가격"]),
+    ("initial_cp", "최초 전환가격", "n", ["최초 전환가액", "최초 전환가격", "최초전환가액", "발행 당시 전환가액", "발행시 전환가액", "행사가격", "전환가액", "전환가격"]),
     ("current_cp", "현재 전환가격", "n", ["조정 후 전환가액", "조정후 전환가액", "현재 전환가액", "현재 전환가격", "조정된 전환가액", "변경 후 전환가액", "평가기준일 현재 전환가"]),
-    ("conv_start", "전환청구 시작일", "d", ["전환청구기간", "전환청구 기간", "전환 청구기간", "전환청구가능기간"]),
-    ("conv_end", "전환청구 종료일", "d2", ["전환청구기간", "전환청구 기간", "전환 청구기간", "전환청구가능기간"]),
+    ("conv_start", "전환청구 시작일", "d", ["전환청구기간", "전환청구 기간", "전환 청구기간", "전환청구가능기간", "행사시작일"]),
+    ("conv_end", "전환청구 종료일", "de", ["전환청구기간", "전환청구 기간", "전환 청구기간", "전환청구가능기간", "행사종료일"]),
     ("refix_floor_pct", "리픽싱 하한(최초 전환가 대비)", "p", ["최저조정가액", "최저 조정가액", "조정 하한", "리픽싱 하한", "최저한도", "최저 한도"]),
     ("refix_months", "리픽싱 주기(개월)", "m", ["리픽싱 주기", "전환가액 조정주기", "전환가액 조정 주기", "시가하락에 따른 전환가액 조정", "전환가액의 조정", "전환가액 조정", "전환가격의 조정", "전환가격 조정", "리픽싱"]),
-    ("u_report", "주가상승계수(u, 보고서)", "r", ["주가상승계수", "상승계수", "상승배수", "주가상승률", "상승폭"]),
-    ("d_report", "주가하락계수(d, 보고서)", "r", ["주가하락계수", "하락계수", "하락배수", "주가하락률", "하락폭"]),
+    ("u_report", "주가상승계수(u, 보고서)", "r", ["주가상승계수", "상승계수", "상승배수", "상승비율", "주가상승률", "상승폭"]),
+    ("d_report", "주가하락계수(d, 보고서)", "r", ["주가하락계수", "하락계수", "하락배수", "하락비율", "주가하락률", "하락폭"]),
     ("p_report", "위험중립확률(p, 보고서)", "r", ["위험중립확률", "주가상승확률", "상승확률"]),
     ("put_start", "조기상환 시작일", "d", ["조기상환청구기간", "조기상환 청구기간", "조기상환청구권 행사기간", "조기상환기일", "조기상환일", "조기상환청구권"]),
     ("put_months", "조기상환 주기(개월)", "m", ["조기상환청구기간", "조기상환 청구기간", "조기상환청구권 행사기간", "조기상환청구권", "조기상환"]),
@@ -122,7 +127,7 @@ SPEC = [
     ("call_end", "매도청구 종료일", "d2", ["매도청구권 행사기간", "매도청구기간", "매도청구 기간", "콜옵션 행사기간", "매도청구권"]),
     ("call_months", "매도청구 주기(개월)", "m", ["매도청구권 행사기간", "매도청구기간", "매도청구 기간", "콜옵션 행사기간", "매도청구권"]),
     ("call_yield", "매도청구수익률(YTC)", "p", ["매도청구수익률", "매도청구 수익률", "콜옵션 수익률", "YTC"]),
-    ("call_ratio", "매도청구권 행사비율(액면 대비)", "p", ["매도청구권 행사비율", "매도청구 비율", "매도청구권 행사한도", "매도청구 한도", "콜옵션 행사비율", "행사비율"]),
+    ("call_ratio", "매도청구권 행사비율(액면 대비)", "p", ["매도청구권 행사비율", "매도청구 비율", "매도청구권 행사한도", "매도청구 한도", "콜옵션 행사비율"]),
 ]
 
 REPORT_SPEC = [
@@ -132,6 +137,39 @@ REPORT_SPEC = [
     ("매도청구권가치", ["매도청구권 가치", "매도청구권가치", "콜옵션 가치"]),
     ("복합금융상품가치", ["복합금융상품 가치", "복합금융상품가치", "전환사채 공정가치", "공정가치", "평가금액"]),
 ]
+
+
+REPORT_HEAD = [("주채무가치", ["채권가치", "주채무가치", "일반사채가치", "주계약가치"]),
+               ("상환가치(조기상환청구권)", ["풋옵션가치", "조기상환청구권가치", "상환가치"]),
+               ("전환가치(전환권)", ["전환권가치", "전환가치"]),
+               ("매도청구권가치", ["콜옵션가치", "매도청구권가치"]),
+               ("복합금융상품가치", ["공정가치", "평가가격", "복합금융상품가치"])]
+
+
+def _report_table(lines):
+    """평가결과 요약 표: '평가가격 (10,000원 기준)' 다음 줄 항목명, 그 아래 'N원' 값 줄. 반환 ({항목: 값}, 기준금액, 페이지, 원문)."""
+    for i, (pno, ln, _, _) in enumerate(lines):
+        m = re.search(r"\(\s*([\d,]+)\s*원\s*기준\s*\)", ln)
+        if not m:
+            continue
+        base = float(m.group(1).replace(",", ""))
+        for j in range(i + 1, min(i + 4, len(lines))):
+            head = lines[j][1].replace(" ", "")
+            if "공정가치" not in head and "평가가격" not in head:
+                continue
+            cols = []
+            for item, kws in REPORT_HEAD:
+                pos = min((head.find(k) for k in kws if k in head), default=-1)
+                if pos >= 0:
+                    cols.append((pos, item))
+            cols = [it for _, it in sorted(cols)]
+            for k in range(j + 1, min(j + 5, len(lines))):
+                nums = re.findall(r"(\(?-?[\d,]+(?:\.\d+)?\)?)\s*원", lines[k][1])
+                if len(nums) >= len(cols) >= 2:
+                    vals = [float(x.strip("()").replace(",", "")) * (-1 if x.startswith("(") else 1)
+                            for x in nums[-len(cols):]]
+                    return dict(zip(cols, vals)), base, pno, f"{ln} / {lines[j][1]} / {lines[k][1]}"
+    return None
 
 
 _NUMTOK = re.compile(r"\(?-?[\d,]+(?:\.\d+)?\s*(?:%|원|억\s*원|천\s*원|백만\s*원)?\)?")
@@ -307,7 +345,7 @@ def extract(path) -> dict:
         "call_months": lambda v: 0 < v <= 12,
     }
     for key, label, parser, kws in SPEC:
-        kind = {"d2": "d", "m": "i"}.get(parser, parser)
+        kind = {"d2": "d", "de": "d", "m": "i"}.get(parser, parser)
         take(key, label, _find(lines, kws, parser, check=checks.get(key), exclude=EXCLUDE.get(key)), kind)
 
     # 매도청구 한도 문구: "권면총액의 30%를 한도로"
@@ -329,22 +367,40 @@ def extract(path) -> dict:
             break
     found.setdefault("name", "전환사채")
 
-    # 보고서 결과
+    # 보고서 결과: 평가결과 요약 표(1좌 기준 금액)를 우선 사용
     report = {}
     face = found.get("face") or 0
-    for item, kws in REPORT_SPEC:
+    tbl = _report_table(lines)
+    if tbl:
+        vals, base, pno, txt = tbl
+        for item, _ in REPORT_SPEC:
+            v = vals.get(item)
+            if v is None and item in ("상환가치(조기상환청구권)", "매도청구권가치"):
+                v = 0.0                       # 표에 열이 없으면 해당 옵션 없음
+            v = round(v * 10000 / base, 2) if v is not None else None
+            log.append({"key": "report:" + item, "label": "보고서 " + item, "value": v, "kind": "n", "page": pno,
+                        "text": txt, "alt": f"{base:,.0f}원 기준 표, 1좌(10,000원) 기준으로 환산" if base != 10000 else "",
+                        "status": "인식" if v is not None else "미기재"})
+            if v is not None:
+                report[item] = v
+    for item, kws in (REPORT_SPEC if not tbl else []):
         cands = _find(lines, kws, "n", unit_ok=True, check=lambda v: abs(v) >= 1000)
         cands = [c for c in cands if not face or abs(c[0]) <= face * 3]
         take("report:" + item, "보고서 " + item, cands, "n")
-        if cands:
-            report[item] = cands[0][0]
-            if face and abs(cands[0][0]) < face * 0.001:
-                log[-1]["status"] = "확인필요"
-                log[-1]["alt"] = "액면 단위당 금액일 수 있음"
+        if cands:   # 총액으로 기재된 경우 1좌(10,000원) 기준으로 환산
+            v = cands[0][0]
+            report[item] = round(v * 10000 / face, 2) if face and abs(v) > 1e6 else v
+            log[-1]["status"] = "확인필요"
+            log[-1]["alt"] = "요약 표 미인식, 본문 금액을 1좌(10,000원) 기준으로 환산" 
 
     curve = _curves(lines, log)
     found["_continuous"] = any(re.search(r"연\s*속\s*복\s*리", ln) for _, ln, _, _ in lines)
     found["_curve"] = bool(curve)
+    found["_spot"] = bool(curve) and any(re.search(r"SPOT\s*(RATE\s*)?CURVE|Spot\s*Curve|현물이자율\s*곡선", ln, re.I) for _, ln, _, _ in lines)
+    found["_refix_text"] = any(re.search(r"리\s*픽\s*싱|전환가[액격]\s*의?\s*조정|시가\s*하락", ln) for _, ln, _, _ in lines)
+    cl = _clauses(lines)
+    if "매도청구권" in cl and not found.get("call_start"):
+        found["call_start"] = cl["매도청구권"][0]
     vals, notes = _assemble(found, log)
     opts = _options(found, lines, log)
     return {"values": vals, "notes": notes, "opts": opts, "report": report, "log": log, "curve": curve}
@@ -394,7 +450,10 @@ def _assemble(f, log):
     notes["rate_mode"] = "보고서에 연속복리 명시" if f.get("_continuous") else "연속복리 가정, 보고서 할인방식 확인"
     v["use_curve"] = "Y" if f.get("_curve") else "N"
     notes["use_curve"] = "PDF 금리표 인식" if f.get("_curve") else "금리표 미인식, 단일 수익률 적용(금리커브 시트 입력 시 Y)"
-    v["curve_type"], notes["curve_type"] = "만기수익률", "만기수익률로 보고 붓스트래핑, 현물이자율 표이면 변경"
+    if f.get("_spot"):
+        v["curve_type"], notes["curve_type"] = "현물이자율", "보고서에 SPOT(현물이자율) 커브로 기재"
+    else:
+        v["curve_type"], notes["curve_type"] = "만기수익률", "만기수익률로 보고 붓스트래핑, 현물이자율 표이면 변경"
     v["rf_cpn_months"], notes["rf_cpn_months"] = 6, "국고채 6개월 가정"
     v["risky_cpn_months"], notes["risky_cpn_months"] = 3, "회사채 3개월 가정"
     v["bootstrap_method"], notes["bootstrap_method"] = "logDF선형", "테너 사이 포워드 일정 가정"
@@ -402,8 +461,12 @@ def _assemble(f, log):
     iss, mat = f.get("issue_date"), f.get("maturity_date")
     put("conv_start", f.get("conv_start"), iss + relativedelta(years=1) if iss else None, "발행일+1년 가정")
     put("conv_end", f.get("conv_end"), mat - relativedelta(months=1) if mat else None, "만기 1개월 전 가정")
-    put("refix_floor_pct", f.get("refix_floor_pct"), 0.7, "70% 가정")
-    put("refix_months", f.get("refix_months"), 3, "3개월 가정")
+    if f.get("_refix_text"):
+        put("refix_floor_pct", f.get("refix_floor_pct"), 0.7, "70% 가정")
+        put("refix_months", f.get("refix_months"), 3, "3개월 가정")
+    else:
+        put("refix_floor_pct", f.get("refix_floor_pct"), 0.0, "리픽싱 조항 없음")
+        put("refix_months", f.get("refix_months"), 0, "보고서에 리픽싱(전환가액 조정) 문구 없음, 리픽싱 없음으로 적용")
     v["refix_start"] = None
     notes["refix_start"] = "발행일+주기"
     put("steps_per_year", None, 365, "일별 노드")
@@ -411,14 +474,46 @@ def _assemble(f, log):
     v["use_report_tree"] = "Y" if has_tree else "N"
     notes["use_report_tree"] = "보고서 u,d 인식" if has_tree else "u,d 미인식, 변동성으로 계산"
     v["tree_output"], v["equity_rate"], v["refix_method"], v["put_coupon"] = "Y", "커브 포워드", "경로의존", "Y"
-    put("call_ratio", f.get("call_ratio"), 1.0 if f.get("call_start") else 0.0)
+    put("call_ratio", f.get("call_ratio"), 1.0 if f.get("call_start") else 0.0,
+        "보고서에 행사비율 미기재, 100% 가정. 계약서 확인 필요" if f.get("call_start") else "미인식, 기본값")
     return v, notes
+
+
+def _clauses(lines):
+    """평가기관 발행정보 표의 '풋조항/콜조항 | 행사기간 | A부터 B까지 매 N개월마다(또는 언제든지)' + 다음 행 '행사가격 | 연 x%'."""
+    out = {}
+    for i, (pno, ln, _, _) in enumerate(lines):
+        m = re.search(r"(풋|콜)\s*조항", ln)
+        if not m or "행사기간" not in ln:
+            continue
+        kind = "조기상환청구권" if m.group(1) == "풋" else "매도청구권"
+        d = _dates(ln)
+        if len(d) < 2 or kind in out:
+            continue
+        yld = None
+        for _, nx, _, _ in lines[i + 1:i + 3]:
+            if "행사가격" in nx and "%" in nx:
+                yld = _pct(nx.split("행사가격", 1)[1])
+                break
+        anytime = "언제든" in ln
+        mo = _months(ln) if not anytime else None
+        out[kind] = (d[0], d[1], mo, yld, anytime, pno, ln)
+    return out
 
 
 def _options(f, lines, log):
     rows = _schedule_rows(lines)
+    cl = _clauses(lines)
     opts = []
     for kind in ("조기상환청구권", "매도청구권"):
+        if kind in cl:
+            start, end, mo, yld, anytime, pno, ln = cl[kind]
+            gen = [(kind, start, None, yld, end)] if anytime else _gen(kind, start, end, mo or 3, yld)
+            opts += gen
+            log.append({"label": f"{kind} 일정(발행조건 표)", "value": len(gen), "kind": "i", "page": pno, "text": ln,
+                        "alt": "언제든지: 행사종료일 입력" if anytime else f"매 {mo or 3}개월",
+                        "status": "인식" if yld is not None else "확인필요"})
+            continue
         tbl = [r for r in rows if r[0] == kind]
         if len(tbl) >= 2:
             seen = set()
@@ -443,15 +538,15 @@ def _options(f, lines, log):
 
 
 # ---------------------------------------------------------------- 금리 표
-TENOR_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(M|Y|개월|년)(?![a-zA-Z가-힣])", re.I)
-NUM_RE = re.compile(r"(?<![\d.])(\d{1,2}\.\d{2,4})\s*%?")
+TENOR_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(Months?|Years?|M|Y|개월|년)(?![a-zA-Z가-힣])", re.I)
+NUM_RE = re.compile(r"(?<![\d.])(\d{1,3}\.\d{2,4})\s*%?")
 RF_LBL = re.compile(r"국\s*고|무\s*위\s*험|국\s*채")
-RK_LBL = re.compile(r"회\s*사\s*채|할\s*인|신\s*용|위\s*험\s*조\s*정|B{1,3}[+-]?|A{1,3}[+-0]?")
+RK_LBL = re.compile(r"회\s*사\s*채|할\s*인|신\s*용|위\s*험\s*조\s*정|B{1,3}[+-]?|A{1,3}[+-0]?|C{1,3}[+-]?|\bD\b")
 
 
 def _tenor(num, unit):
     x = float(num)
-    return x / 12 if unit.upper() in ("M", "개월") else x
+    return x / 12 if unit.upper() in ("M", "개월") or unit.lower().startswith("month") else x
 
 
 def _curves(lines, log):
@@ -469,11 +564,9 @@ def _curves(lines, log):
                     continue
                 vals = [round(v / 100, 8) for v in vals[-len(tenors):]]
                 tgt = rf if RF_LBL.search(ln2) else rk if RK_LBL.search(ln2) else None
-                if tgt is not None and not tgt:
+                if tgt is not None and not set(tenors) & set(tgt):   # 만기 구간이 여러 표로 나뉜 경우 이어 붙임
                     tgt.update(zip(tenors, vals))
                     src = src or (pno, ln + " / " + ln2)
-            if rf and rk:
-                break
     if not (rf and rk):                         # 세로형
         rows = []
         for i, (pno, ln, _, _) in enumerate(lines):

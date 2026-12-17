@@ -25,8 +25,11 @@ def _extract(pdf, xlsx):
 
 def _run(inp, out, log=None, ext=None):
     res = write_result(read_input(inp), out, log, ext)
+    n = res["좌수"]
+    print(f"{'구분':<24}{'1좌 기준':>16}{'총액 환산':>22}")
     for k, v in res["res"].items():
-        print(f"{k:<24}{v:>22,.0f}")
+        tot = "" if k in ("전환가능주식수",) else f"{v * n:>22,.0f}"
+        print(f"{k:<24}{v:>16,.2f}{tot}")
     print(f"결과 저장: {out}")
 
 

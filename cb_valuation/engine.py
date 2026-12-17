@@ -32,7 +32,7 @@ class CBInput:
     valuation_date: date
     issue_date: date
     maturity_date: date
-    face: float                      # 보유 액면총액
+    face: float                      # 보유 액면총액(평가 시 1좌 권면으로 바꿔 계산)
     issue_price_pct: float           # 발행가(액면 대비, 참고)
     coupon_rate: float               # 표면이자율
     coupon_freq: int                 # 연 이자지급횟수(0=무이표)
@@ -73,6 +73,7 @@ class CBInput:
     calls: list[OptionDate] = field(default_factory=list)
     call_ratio: float = 1.0          # 매도청구권 행사가능 비율(액면 대비)
     tree_output: bool = True
+    unit: float = 10000.0            # 평가 단위(1좌 권면). 결과, 트리는 1좌 기준
     tree_range: str = ""             # 트리 출력 시점 범위(비우면 전체)
     report: dict = field(default_factory=dict)   # 보고서 결과값(비교용)
 
