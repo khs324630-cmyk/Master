@@ -5,8 +5,10 @@
   python -m cb_valuation auto 보고서.pdf 결과.xlsx         PDF 추출부터 평가까지 한 번에
   python -m cb_valuation compare 입력.xlsx 외부트리.xlsx 결과.xlsx
                                                     평가 + 평가기관 트리(전체/지분/부채가치 등) 노드 대조, 정합성 점검
-  python -m cb_valuation ext 외부평가.xlsx 결과.xlsx       외부 평가 프로그램 엑셀(계약서, Time Rates, 복합상품 시트)의 조건과
-                                                    계산 규칙으로 재계산하고 그 프로그램 결과(종합 시트, 1좌 환산)와 비교
+  python -m cb_valuation ext 외부평가.xlsx 결과.xlsx [대조입력.xlsx]
+                                                    외부 평가 프로그램 엑셀(TF 형식 또는 BDT 형식)의 조건과 계산 규칙으로
+                                                    재계산하고 그 프로그램 결과(1좌 환산)와 비교. 대조입력(다른 평가기관
+                                                    보고서로 만든 입력 파일)을 주면 없는 무위험이자율을 보완하고 입력대조 시트 작성
 """
 import sys
 from pathlib import Path
@@ -25,8 +27,8 @@ def _extract(pdf, xlsx):
     return ex
 
 
-def _run(inp, out, log=None, ext=None):
-    res = write_result(read_input(inp), out, log, ext)
+def _run(inp, out, log=None, ext=None, other=None):
+    res = write_result(read_input(inp), out, log, ext, other)
     n = res["좌수"]
     print(f"{'구분':<24}{'1좌 기준':>16}{'총액 환산':>22}")
     for k, v in res["res"].items():
@@ -65,10 +67,16 @@ def main(argv):
     elif cmd == "ext" and len(argv) >= 3:
         from .ext_model import load, to_template
         c, info = load(argv[1])
+        other = None
+        if len(argv) >= 4:
+            other = read_input(argv[3])
+            got = __import__("cb_valuation.ext_model", fromlist=["fill_from"]).fill_from(c, other)
+            if got:
+                print("대조입력에서 보완: " + ", ".join(got))
         inp = str(Path(argv[2]).with_name(Path(argv[2]).stem + "_입력.xlsx"))
         to_template(c, inp)
         print(f"입력 파일 생성: {inp} (외부 프로그램 주당 권면 {info['주당발행금액']:,.0f}원, 노드 {info['노드 수']}개)")
-        _run(inp, argv[2])
+        _run(inp, argv[2], other=other)
     elif cmd == "auto" and len(argv) >= 3:
         inp = str(Path(argv[2]).with_name(Path(argv[2]).stem + "_입력.xlsx"))
         ex = _extract(argv[1], inp)

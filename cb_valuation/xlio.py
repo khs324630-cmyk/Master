@@ -76,6 +76,7 @@ FIELDS = [
     ("매도청구권", None),
     ("call_ratio", "매도청구권 행사비율(액면 대비)", "p", 0.30, "옵션일정 시트에 일자 입력"),
     ("call_type", "매도청구권 평가 방식", "t", "내재", "내재(복합상품 안에서 행사) / 별도(제3자 지정, 복합상품과 분리된 옵션)"),
+    ("bond_model", "상환가치 산정 모형", "t", "확정금리", "확정금리(TF 트리) / BDT(금리커브 시트 금리변동성으로 금리 트리, 변동성 입력 시 참고값 표시)"),
 ]
 
 REPORT_ITEMS = ["주채무가치", "상환가치(조기상환청구권)", "전환가치(전환권)",
@@ -184,14 +185,16 @@ def make_template(path, values=None, opts=None, report=None, notes=None, log=Non
     _finish(ws, [18, 24, 18, 18, 24])
 
     ws = wb.create_sheet("금리커브")
-    _title(ws, "금리커브(평가기준일)", "만기수익률은 이표채 수익률로 보고 붓스트래핑, 현물이자율이면 그대로 적용")
-    _head(ws, 4, ["만기(년)", "무위험(국고채)", "위험할인(회사채)"])
+    _title(ws, "금리커브(평가기준일)", "만기수익률은 이표채 수익률로 보고 붓스트래핑, 현물이자율이면 그대로 적용. 금리변동성(연)은 BDT 금리 트리용(선택)")
+    _head(ws, 4, ["만기(년)", "무위험(국고채)", "위험할인(회사채)", "위험할인 금리변동성(연)"])
     rows = SAMPLE_CURVE if curve is None else curve
-    for i, (t, a, b) in enumerate(rows):
+    for i, row in enumerate(rows):
+        t, a, b = row[:3]
         _cell(ws, 5 + i, 1, t, "0.00", align="center")
         _cell(ws, 5 + i, 2, a, PCT)
         _cell(ws, 5 + i, 3, b, PCT)
-    _finish(ws, [12, 18, 18])
+        _cell(ws, 5 + i, 4, row[3] if len(row) > 3 else None, PCT)
+    _finish(ws, [12, 18, 18, 22])
 
     ws = wb.create_sheet("보고서결과")
     _title(ws, "평가보고서 결과(비교용)", "1좌(평가 단위 권면, 보통 10,000원) 기준 금액 입력. 보고서 평가결과 요약 표의 금액")
@@ -272,7 +275,7 @@ def read_input(path) -> CBInput:
     kw["bootstrap_method"] = kw.get("bootstrap_method") or "logDF선형"
     kw["rf_cpn_months"] = kw.get("rf_cpn_months") or 6
     kw["risky_cpn_months"] = kw.get("risky_cpn_months") or 3
-    kw["rf_curve"], kw["risky_curve"] = [], []
+    kw["rf_curve"], kw["risky_curve"], kw["rate_vol"] = [], [], []
     if "금리커브" in wb.sheetnames:
         ws = wb["금리커브"]
         for r in range(5, ws.max_row + 1):
@@ -283,12 +286,16 @@ def read_input(path) -> CBInput:
                 kw["rf_curve"].append((float(t), float(a)))
             if b not in (None, ""):
                 kw["risky_curve"].append((float(t), float(b)))
+            v = ws.cell(r, 4).value
+            if v not in (None, ""):
+                kw["rate_vol"].append((float(t), float(v)))
     kw["refix_floor_pct"] = kw.get("refix_floor_pct") or 0.0
     kw["step_days"] = kw.get("step_days") or 0
     kw["day_count"] = kw.get("day_count") or "ACT/365"
     kw["curve_extrap"] = kw.get("curve_extrap") or "수평"
     kw["refix_type"] = kw.get("refix_type") or "하향"
     kw["call_type"] = kw.get("call_type") or "내재"
+    kw["bond_model"] = kw.get("bond_model") or "확정금리"
     kw["issue_price_pct"] = kw.get("issue_price_pct") or 1.0
 
     puts, calls, sched = [], [], []
@@ -319,7 +326,7 @@ def per_unit(c: CBInput) -> tuple[CBInput, float]:
     return replace(c, face=unit), c.face / unit
 
 
-def write_result(c: CBInput, path, log=None, ext=None):
+def write_result(c: CBInput, path, log=None, ext=None, other=None):
     total_face = c.face
     c, nunit = per_unit(c)
     out = valuate(c)
@@ -371,6 +378,7 @@ def write_result(c: CBInput, path, log=None, ext=None):
            ("패리티(현재 주가 기준 전환가치)", res["패리티(현재 전환가치)"], NUMX),
            ("전환가능주식수", res["전환가능주식수"], NUM2),
            ("만기상환금액", res["만기상환금액"], NUMX)]
+    ref += [(f"{k}, 금리 트리", res[k], NUMX) for k in ("주계약(BDT)", "조기상환권(BDT)", "수의상환권(BDT)") if k in res]
     for k, v, f in ref:
         r += 1
         _cell(ws, r, 1, k)
@@ -508,6 +516,10 @@ def write_result(c: CBInput, path, log=None, ext=None):
     _finish(ws, [16] + [16] * len(sen["vol"]), landscape=True)
 
     write_bond_schedule(wb, c)
+    if c.rate_vol or c.rate_vol_nodes:
+        write_bdt(wb, c)
+    if other is not None:
+        write_input_compare(wb, c, other, total_face)
     from .inquiry import write_inquiry
     out["질의서"] = write_inquiry(wb, c, res, tp, log, K=out["K"]) is not None
     if ext:
@@ -631,6 +643,70 @@ def write_bond_schedule(wb, c: CBInput):
             _cell(ws, 6 + r, 2 + i, None if v != v else float(v), fmt)
     ws.freeze_panes = "B6"
     _finish(ws, [18] + [11] * (n + 1), landscape=True)
+
+
+def write_input_compare(wb, c: CBInput, o: CBInput, total_face):
+    """두 평가(예: 외부 평가 프로그램과 평가보고서)의 입력 조건 대조. 1좌 기준."""
+    from .engine import maturity_redemption, straight_bond, valuate
+    o1, _ = per_unit(o)
+    ws = wb.create_sheet("입력대조", 1)
+    _title(ws, "입력 조건 대조", f"재계산(이 파일) vs 대조 입력({o.name}). 1좌 기준 금액. 다른 항목은 차이 표시")
+    _head(ws, 4, ["항목", "이 파일", "대조 입력", "차이", "판정"])
+
+    def puts(x):
+        return ", ".join(f"{p.when:%Y-%m-%d}" for p in x.puts if p.when > x.valuation_date) or "없음"
+    rows = [("평가기준일", c.valuation_date, o.valuation_date, DATE), ("발행일", c.issue_date, o.issue_date, DATE),
+            ("만기일", c.maturity_date, o.maturity_date, DATE), ("발행금액(액면총액)", total_face, o.face, NUM),
+            ("표면이자율", c.coupon_rate, o.coupon_rate, PCT), ("만기보장수익률", c.guaranteed_yield, o.guaranteed_yield, PCT),
+            ("만기상환율", maturity_redemption(c) / c.face, maturity_redemption(o1) / o1.face, "0.0000%"),
+            ("주가", c.stock_price, o.stock_price, NUM), ("변동성", c.volatility, o.volatility, PCT),
+            ("현재 전환가격", c.current_cp, o.current_cp, NUM), ("전환청구 시작일", c.conv_start, o.conv_start, DATE),
+            ("전환청구 종료일", c.conv_end, o.conv_end, DATE), ("조기상환청구일", puts(c), puts(o), None),
+            ("매도청구일 수", len(c.calls), len(o.calls), "0"), ("리픽싱 주기(개월)", c.refix_months, o.refix_months, "0"),
+            ("노드", f"{c.step_days}일" if c.step_days else f"연 {c.steps_per_year}회",
+             f"{o.step_days}일" if o.step_days else f"연 {o.steps_per_year}회", None),
+            ("할인기간 일수계산", c.day_count, o.day_count, None), ("커브 금리 형태", c.curve_type, o.curve_type, None),
+            ("위험할인 커브 첫 테너 금리", (c.risky_curve or [(0, c.risky_rate)])[0][1], (o.risky_curve or [(0, o.risky_rate)])[0][1], PCT),
+            ("위험할인 커브 만기 수", len(c.risky_curve), len(o.risky_curve), "0"),
+            ("주채무가치(1좌)", straight_bond(c)[0], straight_bond(o1)[0], NUM2)]
+    r = 5
+    for k, a, b, f in rows:
+        same = a == b if not isinstance(a, float) else abs(a - b) < 1e-9 * max(1, abs(a))
+        _cell(ws, r, 1, k)
+        _cell(ws, r, 2, a, f, align="right" if f else "left")
+        _cell(ws, r, 3, b, f, align="right" if f else "left")
+        _cell(ws, r, 4, f"=B{r}-C{r}" if isinstance(a, (int, float)) and isinstance(b, (int, float)) else None, f)
+        _cell(ws, r, 5, "일치" if same else "차이", align="center")
+        r += 1
+    rv = valuate(o1)["res"]
+    r += 1
+    ws.cell(r, 1, f"대조 입력 재계산 복합금융상품가치(1좌) {rv['복합금융상품가치']:,.2f}원, 주채무가치 {rv['주채무가치']:,.2f}원").font = _font(8)
+    _finish(ws, [26, 26, 26, 16, 8])
+
+
+def write_bdt(wb, c: CBInput):
+    """BDT 금리 트리: 노드 일자별 구간 금리(행은 상승 횟수 높은 순), 변동성, 할인계수 보정 결과."""
+    from .bdt import value
+    bd = value(c)
+    t = bd["tree"]
+    n = len(t["rates"])
+    ws = wb.create_sheet("BDT금리트리")
+    _title(ws, "BDT 금리 트리(위험할인, 연속복리 단기금리)",
+           f"주계약 {bd['주계약(BDT)']:,.2f}, 조기상환권 {bd['조기상환권(BDT)']:,.2f}, 수의상환권 {bd['수의상환권(BDT)']:,.2f}(1좌 기준). "
+           "노드 금리 = 최하단 x EXP(2 x 변동성 x √구간 x j), 확률 1/2, 노드 일자 할인계수에 맞춰 보정")
+    _head(ws, 4, ["구분"] + [f"구간 {k + 1}" for k in range(n)])
+    for r, (label, vals, fmt) in enumerate([("시작일", t["dates"][:-1], DATE), ("종료일", t["dates"][1:], DATE),
+                                            ("구간(년, 30/360)", t["dt"], "0.000000"), ("금리 변동성", t["vol"], PCT)]):
+        _cell(ws, 5 + r, 1, label, bold=True)
+        for k in range(n):
+            v = vals[k]
+            _cell(ws, 5 + r, 2 + k, v if fmt == DATE else float(v), fmt, align="center" if fmt == DATE else None)
+    for j in range(n):
+        _cell(ws, 9 + j, 1, f"u{n - 1 - j}", align="center")
+    for k, rates in enumerate(t["rates"]):
+        for j, v in enumerate(rates[::-1]):
+            _cell(ws, 9 + (n - len(rates)) + j, 2 + k, float(v), "0.0000%")
+    _finish(ws, [16] + [11] * n, landscape=True)
 
 
 # ---------------------------------------------------------------- 할인율 커브

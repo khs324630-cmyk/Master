@@ -70,7 +70,8 @@ def needs_inquiry(c, res, tol=1.0) -> list:
 def write_inquiry(wb, c, res, tp, log=None, tol=1.0, K=1, max_cost=5e8):
     """c: 1좌 기준 입력, res: valuate 결과. 보고서 금액과 tol(원) 넘게 다른 항목이 있을 때만 작성."""
     diff = needs_inquiry(c, res, tol)
-    if not diff:
+    checks = _checks(c, res)
+    if not diff and not checks:
         return None
     ws = wb.create_sheet("질의서", 1)
     _title(ws, f"{c.name} 평가기관 질의서",
@@ -148,7 +149,7 @@ def write_inquiry(wb, c, res, tp, log=None, tol=1.0, K=1, max_cost=5e8):
     r += 1
     _head(ws, r, ["No", "항목", "차이(1좌)", "질의 내용", "재계산 근거", "평가기관 회신"])
     r += 1
-    qs = _questions(c, res, tp, diff, best, bond_best, rep_v, log)
+    qs = _questions(c, res, tp, diff, best, bond_best, rep_v, log) + checks
     for i, (item, d, q, basis) in enumerate(qs, 1):
         _cell(ws, r, 1, i, "0", align="center")
         _cell(ws, r, 2, item)
@@ -160,6 +161,30 @@ def write_inquiry(wb, c, res, tp, log=None, tol=1.0, K=1, max_cost=5e8):
         r += 1
     _finish(ws, [26, 34, 16, 60, 48, 30], landscape=True)
     return ws
+
+
+def _checks(c, res):
+    """보고서 금액 차이와 무관하게 확인이 필요한 입력 조건."""
+    from .engine import redemption_amount
+    out = []
+    ratio = c.stock_price / c.current_cp if c.current_cp else 0
+    if ratio > 5 or 0 < ratio < 0.2:
+        out.append(("전환가격", None,
+                    f"평가기준일 주가 {c.stock_price:,.0f}원과 전환가격 {c.current_cp:,.0f}원의 차이가 {ratio:,.1f}배입니다. "
+                    "액면분할, 액면병합, 무상증자 등에 따른 전환가격(및 전환가능 주식수) 조정이 반영되었는지 확인해 주시기 바랍니다.",
+                    f"패리티(1좌 기준) {res.get('패리티(현재 전환가치)', 0):,.2f}원, 전환가능주식수(1좌) {res.get('전환가능주식수', 0):,.4f}주"))
+    if c.redemption_pct and c.guaranteed_yield:
+        calc = redemption_amount(c, c.maturity_date, c.guaranteed_yield) / c.face
+        if abs(calc - c.redemption_pct) > 1e-4:
+            out.append(("만기상환율", None,
+                        f"적용한 만기상환율 {c.redemption_pct:.4%}가 만기보장수익률 {c.guaranteed_yield:.2%}(연 {c.compounding}회 복리, "
+                        f"기지급 표면이자 차감)로 계산한 {calc:.4%}와 다릅니다. 계약서상 만기상환율과 산정 근거를 확인해 주시기 바랍니다.",
+                        f"만기상환금액 차이(1좌) {(c.redemption_pct - calc) * c.face:,.2f}원"))
+    if c.equity_rate == "단일 rf" and not c.rf and not c.rf_curve:
+        out.append(("무위험이자율", None,
+                    "평가 자료에 무위험이자율이 없어 전환가치를 0% 무위험이자율로 계산했습니다. 적용한 무위험이자율(국고채 등)을 제시해 주시기 바랍니다.",
+                    "입력 시트 무위험이자율(rf) 칸 또는 금리커브 시트 무위험 열 입력 후 재계산"))
+    return out
 
 
 def _wrap():

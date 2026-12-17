@@ -81,6 +81,9 @@ class CBInput:
     refix_type: str = "하향"          # 하향 / 상하향(최초 전환가 한도 내 시가로 재조정)
     call_type: str = "내재"           # 내재(복합상품 안에서 행사) / 별도(제3자 지정, 별도 파생상품으로 평가)
     cp_schedule: list = field(default_factory=list)   # 확정 전환가격 일정 [(일자, 전환가격)], 있으면 경로 리픽싱 대신 적용
+    rate_vol: list = field(default_factory=list)      # 위험할인 금리 변동성 [(테너, 연 변동성)]: 있으면 BDT 금리 트리로 주계약, 풋, 콜 평가
+    rate_vol_nodes: list = field(default_factory=list)  # BDT 구간별 변동성(외부 파일에서 가져온 경우)
+    bond_model: str = "확정금리"       # 상환가치 산정: 확정금리(TF 트리) / BDT(금리 트리)
     report: dict = field(default_factory=dict)   # 보고서 결과값(비교용)
 
 
@@ -526,6 +529,14 @@ def valuate(c: CBInput) -> dict:
         "전환가능주식수": c.face / c.current_cp,
         "만기상환금액": maturity_redemption(c),
     }
+    if c.rate_vol or c.rate_vol_nodes:   # BDT 금리 트리(참고 또는 상환가치 대체)
+        from .bdt import value as bdt_value
+        bd = bdt_value(c)
+        for k in ("주계약(BDT)", "조기상환권(BDT)", "수의상환권(BDT)"):
+            res[k] = bd[k]
+        if c.bond_model == "BDT":
+            res["상환가치(조기상환청구권)"] = bd["조기상환권(BDT)"]
+            res["전환가치(전환권)"] = no_call["V"] - sb - bd["조기상환권(BDT)"]
     if sep:   # 제3자 지정 매도청구권: 복합상품과 별도 파생상품(발행회사 또는 지정인 자산), 행사비율 적용
         res["별도 매도청구권가치"] = c.call_ratio * no_call["C"]
     return {"res": res, "tp": tp, "cf": cf, "steps": total["steps"], "K": total["K"]}

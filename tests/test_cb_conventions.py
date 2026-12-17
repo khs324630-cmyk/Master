@@ -77,3 +77,24 @@ def test_inquiry_sheet_written_only_when_report_differs(tmp_path):
     text = " ".join(str(x) for row in wb["질의서"].iter_rows(values_only=True) for x in row if x)
     assert "주계약" in text and "시나리오" in text
     assert wb["평가결과"]["A1"].font.name == "맑은 고딕"
+
+
+def test_bdt_vanilla_equals_curve_bond_and_put_nonnegative():
+    from cb_valuation.bdt import calibrate, value
+    from cb_valuation.engine import straight_bond
+    import math
+    import numpy as np
+    c = _cb(valuation_date=date(2026, 9, 30), issue_date=date(2024, 4, 12), maturity_date=date(2027, 10, 12),
+            coupon_rate=0.01, coupon_freq=4, redemption_pct=1.172364, current_cp=5000, initial_cp=5000,
+            conv_start=date(2025, 4, 13), conv_end=date(2027, 9, 12), use_curve=True, curve_type="무위험 현물이자율",
+            bootstrap_method="수익률선형", risky_curve=[(0.25, 0.08), (0.5, 0.09), (1.0, 0.10), (2.0, 0.11)],
+            curve_extrap="선형", day_count="30/360", step_days=7,
+            rate_vol=[(0.25, 0.16), (0.5, 0.11), (0.75, 0.14), (1.0, 0.2)])
+    bd = value(c)
+    assert abs(bd["주계약(BDT)"] - straight_bond(c)[0]) < 1e-8      # 커브에 맞춘 트리라 일반사채는 같음
+    ds, ts, dts, rates, sig = calibrate(c)
+    assert len(rates[-1]) == len(ds) - 1 and np.all(np.diff(rates[-1]) > 0)
+    put = replace(c, puts=[OptionDate(date(2027, 4, 12), 1.12)])
+    assert value(put)["조기상환권(BDT)"] > 0
+    assert math.isclose(valuate(replace(put, bond_model="BDT"))["res"]["상환가치(조기상환청구권)"],
+                        value(put)["조기상환권(BDT)"])
