@@ -54,6 +54,9 @@ def _scenarios(c):
             out.append(("매도청구권 내재 평가", "복합상품 안에서 발행자가 행사하는 것으로 평가", replace(c, call_type="내재")))
         else:
             out.append(("매도청구권 별도 평가", "제3자 지정 매도청구권을 별도 파생상품으로 평가", replace(c, call_type="별도")))
+            r_ = "보유가치" if c.call_rule == "전환가치" else "전환가치"
+            out.append((f"매도청구 판단 {r_} 기준", f"노드 {'계속보유가치' if r_ == '보유가치' else '전환가치'}가 콜가격보다 크면 행사",
+                        replace(c, call_rule=r_)))
             if c.call_ratio < 1:
                 out.append(("매도청구 행사비율 100%", "액면 전부 매도청구 가능", replace(c, call_ratio=1.0)))
     return out
@@ -133,7 +136,7 @@ def write_inquiry(wb, c, res, tp, log=None, tol=1.0, K=1, max_cost=5e8):
         cand = [x for x in rows[1:] if x[3] is not None]
         if cand:
             best = min(cand, key=lambda x: abs(x[3] - rep_v))
-            if abs(best[3] - rep_v) >= abs(base_v - rep_v):
+            if abs(best[3] - rep_v) >= 0.9 * abs(base_v - rep_v):   # 차이를 10% 이상 줄이는 경우만 제시
                 best = None
     bond_best = None
     if "주채무가치" in c.report:
@@ -149,7 +152,7 @@ def write_inquiry(wb, c, res, tp, log=None, tol=1.0, K=1, max_cost=5e8):
     r += 1
     _head(ws, r, ["No", "항목", "차이(1좌)", "질의 내용", "재계산 근거", "평가기관 회신"])
     r += 1
-    qs = _questions(c, res, tp, diff, best, bond_best, rep_v, log) + checks
+    qs = _questions(c, res, tp, diff, best, bond_best, rep_v, log) + checks + _call_checks(c, res, rows)
     for i, (item, d, q, basis) in enumerate(qs, 1):
         _cell(ws, r, 1, i, "0", align="center")
         _cell(ws, r, 2, item)
@@ -187,6 +190,48 @@ def _checks(c, res):
     return out
 
 
+def _period(lst, word):
+    """옵션 일정 요약: 기간 행사(언제든지)는 시작일~종료일, 지정일은 횟수와 첫날~마지막날."""
+    if not lst:
+        return f"{word}일 없음"
+    if any(o.end for o in lst):
+        return ", ".join(f"{o.when:%Y-%m-%d} ~ {o.end:%Y-%m-%d} 언제든지" if o.end else f"{o.when:%Y-%m-%d}" for o in lst)
+    ds = sorted(o.when for o in lst)
+    return f"{word}일 {len(ds)}회({ds[0]:%Y-%m-%d} ~ {ds[-1]:%Y-%m-%d})"
+
+
+def _call_checks(c, res, rows):
+    """매도청구 관련 확인 사항. rows: 시나리오 결과 [(이름, 설명, 주채무, 복합)]."""
+    out = []
+    if c.calls and c.call_type != "별도":
+        first = min(o.when for o in c.calls)
+        if first < c.conv_start:
+            out.append(("매도청구 행사기간", None,
+                        f"매도청구(콜) 행사 시작일 {first:%Y-%m-%d}이 전환청구 시작일 {c.conv_start:%Y-%m-%d}보다 빠릅니다. "
+                        "전환청구 전에 콜을 행사하면 보유자는 전환하지 못하고 콜가격만 받게 되어 전환권 가치가 대부분 사라집니다. "
+                        "콜 행사 통지 후 전환청구 허용 여부, 매도청구 대상(발행회사 또는 지정인)과 행사가능 비율, "
+                        "트리에서 콜 행사 판단 기준(계속보유가치 또는 전환가치 비교)을 확인해 주시기 바랍니다.",
+                        f"행사 판단 {c.call_rule} 기준 재계산 {res['복합금융상품가치']:,.2f}원, "
+                        f"매도청구권 제외 시 {res['복합금융상품가치'] - res['매도청구권가치']:,.2f}원"))
+    rep = c.report
+    keys = ("주채무가치", "전환가치(전환권)", "복합금융상품가치")
+    if c.calls and all(k in rep for k in keys):
+        x = rep["주채무가치"] + rep["전환가치(전환권)"]
+        tol = max(1.0, 5e-4 * abs(x))
+        hit = [(n, v) for n, _, _, v in rows if v is not None and abs(v - x) <= tol]
+        opt = rep["복합금융상품가치"] - x
+        if hit and abs(opt) > tol:
+            n, v = min(hit, key=lambda h: abs(h[1] - x))
+            out.append(("보고서 가치 구성", opt,
+                        f"보고서 채권가치와 전환권가치의 합 {x:,.2f}원이 풋, 콜을 반영한 전환사채 재계산가치({n}) {v:,.2f}원과 같습니다. "
+                        f"보고서는 이 금액에 풋옵션가치와 콜옵션가치({opt:,.2f}원)를 다시 가감하여 공정가치 {rep['복합금융상품가치']:,.2f}원을 산출한 것으로 보입니다. "
+                        "전환권가치 산정에 사용한 전환사채 트리가 풋, 콜을 이미 반영하였는지(이중 반영 여부), 풋, 콜옵션가치의 산정 모형(채권 이자율 트리)과 "
+                        "콜옵션가치 산정식을 확인해 주시기 바랍니다.",
+                        f"재계산 전환사채가치(트리) {v:,.2f}원 - 보고서 채권가치 {rep['주채무가치']:,.2f}원 = {v - rep['주채무가치']:,.2f}원"
+                        f"(보고서 전환권가치 {rep['전환가치(전환권)']:,.2f}원)"))
+    return out
+
+
 def _wrap():
     from openpyxl.styles import Alignment
     return Alignment(wrap_text=True, vertical="top")
@@ -215,8 +260,7 @@ def _questions(c, res, tp, diff, best, bond_best, rep_v, log):
                    "붓스트래핑 방식(이표주기, 보간 방법, 단기구간 처리), 할인기간 일수계산 및 만기상환금액 산정 근거를 제시해 주시기 바랍니다.",
                    basis))
     if "상환가치(조기상환청구권)" in diff:
-        ps = sorted(o.when for o in c.puts)
-        basis = (f"조기상환일 {len(ps)}회" + (f"({ps[0]:%Y-%m-%d} ~ {ps[-1]:%Y-%m-%d})" if ps else "")
+        basis = (_period(c.puts, "조기상환")
                  + f", 상환가치 = (사채+조기상환청구권) - 주채무가치, 조기상환일 이자 {'포함' if c.put_coupon else '미포함'}." + split)
         qs.append(("상환가치(조기상환청구권)", d("상환가치(조기상환청구권)"),
                    "조기상환청구권 행사일, 행사일별 조기상환율(조기상환수익률 복리방식, 1년 미만 기간 처리), 행사일의 노드 반영 방식 및 "
@@ -233,7 +277,7 @@ def _questions(c, res, tp, diff, best, bond_best, rep_v, log):
                    "전환청구기간의 노드 반영을 확인해 주시기 바랍니다.", basis))
     for k in ("매도청구권가치", "별도 매도청구권가치"):
         if k in diff:
-            basis = (f"행사비율 {c.call_ratio:.0%}, 평가 방식 {c.call_type}, 매도청구일 {len(c.calls)}회"
+            basis = (f"행사비율 {c.call_ratio:.0%}, 평가 방식 {c.call_type}, 행사 판단 {c.call_rule} 기준, " + _period(c.calls, "매도청구")
                      + (", 별도 평가는 매도청구권 제외 복합상품가치를 기초로 한 미국형 옵션(가치비중 할인)" if c.call_type == "별도" else ""))
             qs.append((k, d(k),
                        "매도청구권(콜옵션)의 행사 주체(발행회사 또는 제3자 지정), 행사가능 비율, 평가 방식(복합상품 안에서 행사 또는 별도 파생상품), "

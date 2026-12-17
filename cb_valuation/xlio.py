@@ -76,6 +76,8 @@ FIELDS = [
     ("매도청구권", None),
     ("call_ratio", "매도청구권 행사비율(액면 대비)", "p", 0.30, "옵션일정 시트에 일자 입력"),
     ("call_type", "매도청구권 평가 방식", "t", "내재", "내재(복합상품 안에서 행사) / 별도(제3자 지정, 복합상품과 분리된 옵션)"),
+    ("call_rule", "매도청구 행사 판단 기준", "t", "보유가치",
+     "보유가치(계속보유가치 > 콜가격이면 행사) / 전환가치(노드 전환가치 > 콜가격이면 행사, 전환청구기간 전에도 적용)"),
     ("bond_model", "상환가치 산정 모형", "t", "확정금리", "확정금리(TF 트리) / BDT(금리커브 시트 금리변동성으로 금리 트리, 변동성 입력 시 참고값 표시)"),
 ]
 
@@ -295,6 +297,7 @@ def read_input(path) -> CBInput:
     kw["curve_extrap"] = kw.get("curve_extrap") or "수평"
     kw["refix_type"] = kw.get("refix_type") or "하향"
     kw["call_type"] = kw.get("call_type") or "내재"
+    kw["call_rule"] = kw.get("call_rule") or "보유가치"
     kw["bond_model"] = kw.get("bond_model") or "확정금리"
     kw["issue_price_pct"] = kw.get("issue_price_pct") or 1.0
 
@@ -378,6 +381,9 @@ def write_result(c: CBInput, path, log=None, ext=None, other=None):
            ("패리티(현재 주가 기준 전환가치)", res["패리티(현재 전환가치)"], NUMX),
            ("전환가능주식수", res["전환가능주식수"], NUM2),
            ("만기상환금액", res["만기상환금액"], NUMX)]
+    k = "전환권가치(전환사채가치-주채무가치)"
+    if k in res:
+        ref.append(("전환권가치(평가기관 방식: 풋, 콜 반영 전환사채가치 - 주채무가치)", res[k], NUMX))
     ref += [(f"{k}, 금리 트리", res[k], NUMX) for k in ("주계약(BDT)", "조기상환권(BDT)", "수의상환권(BDT)") if k in res]
     for k, v, f in ref:
         r += 1
@@ -422,6 +428,8 @@ def write_result(c: CBInput, path, log=None, ext=None, other=None):
         ("첫 테너 이전 구간", c.curve_extrap, None, None, ""),
         ("리픽싱 방향", "확정 전환가격 일정" if c.cp_schedule else c.refix_type, None, None, ""),
         ("매도청구권 평가 방식", c.call_type if c.calls else "해당 없음", None, None, ""),
+        ("매도청구 행사 판단 기준", c.call_rule if c.calls else "해당 없음", None, None,
+         "노드 전환가치 > 콜가격이면 행사" if c.call_rule == "전환가치" else "계속보유가치 > 콜가격이면 행사"),
         ("노드 간격(dt, 년)", tp.dt, None, "0.000000", ""),
         ("주가상승계수(u)", tp.u, tp.u_calc, RAT, "보고서 값 사용" if c.use_report_tree else "CRR"),
         ("주가하락계수(d)", tp.d, tp.d_calc, RAT, ""),

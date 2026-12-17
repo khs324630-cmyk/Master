@@ -80,6 +80,7 @@ class CBInput:
     curve_extrap: str = "수평"        # 첫 테너 이전 구간: 수평 / 선형(첫 두 점 직선 연장)
     refix_type: str = "하향"          # 하향 / 상하향(최초 전환가 한도 내 시가로 재조정)
     call_type: str = "내재"           # 내재(복합상품 안에서 행사) / 별도(제3자 지정, 별도 파생상품으로 평가)
+    call_rule: str = "보유가치"        # 매도청구 행사 판단: 보유가치(계속보유가치 > 콜가격) / 전환가치(노드 전환가치 > 콜가격)
     cp_schedule: list = field(default_factory=list)   # 확정 전환가격 일정 [(일자, 전환가격)], 있으면 경로 리픽싱 대신 적용
     rate_vol: list = field(default_factory=list)      # 위험할인 금리 변동성 [(테너, 연 변동성)]: 있으면 BDT 금리 트리로 주계약, 풋, 콜 평가
     rate_vol_nodes: list = field(default_factory=list)  # BDT 구간별 변동성(외부 파일에서 가져온 경우)
@@ -383,9 +384,9 @@ def price_tree(c: CBInput, *, conversion=True, puts=True, calls=True, refix=True
         cpi = cp_at(i, S)
         conv = c.face * S[:, None] / cpi * np.ones((1, K))
         can_conv = conversion and s_conv0 <= i <= s_conv1
-        if i in call_at:   # 발행자는 계속보유가치가 콜가격보다 크면 행사, 보유자는 max(콜가격, 전환가치)
+        if i in call_at:   # 발행자는 계속보유가치(또는 전환가치)가 콜가격보다 크면 행사, 보유자는 max(콜가격, 전환가치)
             cp_ = call_at[i] + cpn.get(i, 0.0)
-            hit = Vn > cp_
+            hit = conv > cp_ if c.call_rule == "전환가치" else Vn > cp_
             take = np.maximum(cp_, conv) if can_conv else np.full_like(Vn, cp_)
             Bn = np.where(hit, np.where(take > cp_, 0.0, cp_), Bn)
             Vn = np.where(hit, take, Vn)
@@ -529,6 +530,8 @@ def valuate(c: CBInput) -> dict:
         "전환가능주식수": c.face / c.current_cp,
         "만기상환금액": maturity_redemption(c),
     }
+    if c.calls and c.call_type != "별도":   # 평가기관 방식 대조용: 전환권가치 = 전환사채가치(풋, 콜 반영) - 주채무가치
+        res["전환권가치(전환사채가치-주채무가치)"] = total["V"] - sb
     if c.rate_vol or c.rate_vol_nodes:   # BDT 금리 트리(참고 또는 상환가치 대체)
         from .bdt import value as bdt_value
         bd = bdt_value(c)

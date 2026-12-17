@@ -98,3 +98,18 @@ def test_bdt_vanilla_equals_curve_bond_and_put_nonnegative():
     assert value(put)["조기상환권(BDT)"] > 0
     assert math.isclose(valuate(replace(put, bond_model="BDT"))["res"]["상환가치(조기상환청구권)"],
                         value(put)["조기상환권(BDT)"])
+
+
+def test_call_rule_conversion_value_calls_before_conversion_window():
+    """콜 시작이 전환청구 시작보다 빠르면 보유가치 기준은 전환 직전까지 콜을 미루고,
+    전환가치 기준은 첫 콜일에 행사하여 가치가 콜가격 현재가치에 가깝다."""
+    kw = dict(valuation_date=date(2025, 9, 30), issue_date=date(2024, 10, 14), maturity_date=date(2029, 4, 14),
+              stock_price=864, volatility=0.234, initial_cp=500, current_cp=500, refix_floor_pct=0,
+              conv_start=date(2027, 4, 15), conv_end=date(2029, 1, 14), risky_rate=0.18, rf=0.0263,
+              redemption_pct=None, guaranteed_yield=0.045, compounding=4, coupon_rate=0.03, coupon_freq=4,
+              steps_per_year=52, calls=[OptionDate(date(2026, 4, 14), None, 0.08, date(2029, 1, 14))])
+    hold = valuate(_cb(**kw))["res"]
+    conv = valuate(_cb(call_rule="전환가치", **kw))["res"]
+    nocall = valuate(_cb(**{**kw, "calls": []}))["res"]
+    assert hold["복합금융상품가치"] < conv["복합금융상품가치"] < nocall["복합금융상품가치"]
+    assert abs(conv["전환권가치(전환사채가치-주채무가치)"] - (conv["복합금융상품가치"] - conv["주채무가치"])) < 1e-9

@@ -402,6 +402,9 @@ def extract(path) -> dict:
     if "매도청구권" in cl and not found.get("call_start"):
         found["call_start"] = cl["매도청구권"][0]
     vals, notes = _assemble(found, log)
+    if "매도청구권" in cl:   # 평가기관 발행정보 표의 콜조항: 전환가치 기준 행사(콜 시작일이 전환청구 시작일보다 빠르면 결과 차이 큼)
+        vals["call_rule"] = "전환가치"
+        notes["call_rule"] = "콜조항 표 형식 보고서: 노드 전환가치가 콜가격을 넘으면 행사하는 것으로 가정, 질의서 확인"
     opts = _options(found, lines, log)
     return {"values": vals, "notes": notes, "opts": opts, "report": report, "log": log, "curve": curve}
 
