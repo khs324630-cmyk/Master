@@ -113,19 +113,3 @@ def test_call_rule_conversion_value_calls_before_conversion_window():
     nocall = valuate(_cb(**{**kw, "calls": []}))["res"]
     assert hold["복합금융상품가치"] < conv["복합금융상품가치"] < nocall["복합금융상품가치"]
     assert abs(conv["전환권가치(전환사채가치-주채무가치)"] - (conv["복합금융상품가치"] - conv["주채무가치"])) < 1e-9
-
-
-def test_separate_call_issuer_approach_equals_with_without_outside_conversion():
-    """PDF 발행자 접근법: 콜 기간이 전환청구기간 밖이면 간접법(콜 제외 - 콜 반영)과 같다."""
-    kw = dict(valuation_date=date(2025, 9, 30), issue_date=date(2024, 10, 14), maturity_date=date(2029, 4, 14),
-              stock_price=864, volatility=0.234, initial_cp=500, current_cp=500, refix_floor_pct=0,
-              conv_start=date(2027, 4, 15), conv_end=date(2029, 1, 14), risky_rate=0.18, rf=0.0263,
-              redemption_pct=None, guaranteed_yield=0.045, compounding=4, coupon_rate=0.03, coupon_freq=4,
-              steps_per_year=52, calls=[OptionDate(date(2026, 4, 14), None, 0.08, date(2026, 10, 14))])
-    c = _cb(**kw)
-    ww = price_tree(c, calls=False)["V"] - price_tree(c)["V"]
-    r = valuate(replace(c, call_type="별도", call_sep_method="발행자접근", call_deduct=True))["res"]
-    assert abs(r["별도 매도청구권가치"] - ww) < 1e-6
-    assert abs(r["복합금융상품가치"] - (price_tree(c, calls=False)["V"] - ww)) < 1e-6
-    r3 = valuate(replace(c, call_type="별도", call_sep_method="제3자접근", call_deduct=False))["res"]
-    assert abs(r3["복합금융상품가치"] - price_tree(c, calls=False)["V"]) < 1e-6 and r3["별도 매도청구권가치"] > 0

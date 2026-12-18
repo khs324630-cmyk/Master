@@ -405,10 +405,6 @@ def extract(path) -> dict:
     if "매도청구권" in cl:   # 평가기관 발행정보 표의 콜조항: 전환가치 기준 행사(콜 시작일이 전환청구 시작일보다 빠르면 결과 차이 큼)
         vals["call_rule"] = "전환가치"
         notes["call_rule"] = "콜조항 표 형식 보고서: 노드 전환가치가 콜가격을 넘으면 행사하는 것으로 가정, 질의서 확인"
-        vals["call_type"], vals["call_sep_method"], vals["call_deduct"] = "별도", "발행자접근", "Y"
-        notes["call_type"] = "콜옵션은 전환사채가치를 기초로 한 별도 파생상품으로 평가(내재로 바꾸면 트리 안에서 행사)"
-        notes["call_sep_method"] = "발행자 접근법: 지분분 무위험, 부채분 위험할인"
-        notes["call_deduct"] = "보유자 가치에서 차감"
     opts = _options(found, lines, log)
     return {"values": vals, "notes": notes, "opts": opts, "report": report, "log": log, "curve": curve}
 
