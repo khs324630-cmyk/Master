@@ -76,6 +76,9 @@ FIELDS = [
     ("매도청구권", None),
     ("call_ratio", "매도청구권 행사비율(액면 대비)", "p", 0.30, "옵션일정 시트에 일자 입력"),
     ("call_type", "매도청구권 평가 방식", "t", "내재", "내재(복합상품 안에서 행사) / 별도(제3자 지정, 복합상품과 분리된 옵션)"),
+    ("call_sep_method", "별도 매도청구권 평가 방식", "t", "발행자접근",
+     "별도 평가 시: 발행자접근(지분분 무위험, 부채분 위험할인) / 제3자접근(행사가격을 전환확률로 배분) / 가중할인(전환사채 자본, 부채 비중 가중 할인율)"),
+    ("call_deduct", "별도 매도청구권 차감", "t", "Y", "Y=복합금융상품가치(보유자 가치)에서 별도 매도청구권가치 차감 / N=별도 표시만"),
     ("call_rule", "매도청구 행사 판단 기준", "t", "보유가치",
      "보유가치(계속보유가치 > 콜가격이면 행사) / 전환가치(노드 전환가치 > 콜가격이면 행사, 전환청구기간 전에도 적용)"),
     ("bond_model", "상환가치 산정 모형", "t", "확정금리", "확정금리(TF 트리) / BDT(금리커브 시트 금리변동성으로 금리 트리, 변동성 입력 시 참고값 표시)"),
@@ -298,6 +301,8 @@ def read_input(path) -> CBInput:
     kw["refix_type"] = kw.get("refix_type") or "하향"
     kw["call_type"] = kw.get("call_type") or "내재"
     kw["call_rule"] = kw.get("call_rule") or "보유가치"
+    kw["call_sep_method"] = kw.get("call_sep_method") or "발행자접근"
+    kw["call_deduct"] = str(kw.get("call_deduct") or "Y").upper().startswith("Y")
     kw["bond_model"] = kw.get("bond_model") or "확정금리"
     kw["issue_price_pct"] = kw.get("issue_price_pct") or 1.0
 
@@ -394,7 +399,10 @@ def write_result(c: CBInput, path, log=None, ext=None, other=None):
         "평가모형: Tsiveriotis-Fernandes 이항모형(부채요소는 위험할인율, 자본요소는 무위험이자율로 할인)",
         "상환가치 = (사채+조기상환청구권) - 주채무가치, 전환가치 = (사채+풋+전환권) - (사채+풋)",
         "매도청구권가치 = 전체가치 - 매도청구권 제외 가치(보유자 입장에서 차감 항목), 행사비율로 가중" if c.call_type != "별도" else
-        "별도 매도청구권 = 매도청구권 제외 복합상품가치를 기초로 한 미국형 옵션 x 행사비율(할인율은 노드별 자본/부채 가치비중 가중)",
+        "별도 매도청구권 = 매도청구권 제외 복합상품가치를 기초로 한 미국형 옵션 x 행사비율("
+        + {"발행자접근": "발행자 접근법: 지분분 무위험, 부채분(부채요소 - 행사가격) 위험할인",
+           "제3자접근": "제3자 접근법: 행사가격을 전환확률로 지분분, 부채분에 배분"}.get(c.call_sep_method, "할인율은 노드별 자본/부채 가치비중 가중")
+        + (", 복합금융상품가치에서 차감)" if c.call_deduct else ")"),
         "리픽싱은 전환가격을 상태변수로 두어 경로별 하향조정(하한 적용)을 반영",
     ]
     for t in notes:
@@ -428,6 +436,9 @@ def write_result(c: CBInput, path, log=None, ext=None, other=None):
         ("첫 테너 이전 구간", c.curve_extrap, None, None, ""),
         ("리픽싱 방향", "확정 전환가격 일정" if c.cp_schedule else c.refix_type, None, None, ""),
         ("매도청구권 평가 방식", c.call_type if c.calls else "해당 없음", None, None, ""),
+        ("별도 매도청구권 평가", f"{c.call_sep_method}, 차감 {'Y' if c.call_deduct else 'N'}" if c.calls and c.call_type == "별도" else "해당 없음",
+         None, None, "지분분 무위험, 부채분 위험할인" if c.call_sep_method == "발행자접근" else
+         "행사가격을 전환확률로 지분분, 부채분에 배분" if c.call_sep_method == "제3자접근" else "전환사채 자본, 부채 비중 가중 할인율"),
         ("매도청구 행사 판단 기준", c.call_rule if c.calls else "해당 없음", None, None,
          "노드 전환가치 > 콜가격이면 행사" if c.call_rule == "전환가치" else "계속보유가치 > 콜가격이면 행사"),
         ("노드 간격(dt, 년)", tp.dt, None, "0.000000", ""),
@@ -552,7 +563,7 @@ TREES = [
     ("트리_지분가치", "지분가치(자본요소)", "E", NUM2, "주식으로 회수되는 부분"),
     ("트리_부채가치", "부채가치(부채요소)", "B", NUM2, "현금으로 회수되는 부분"),
     ("트리_행사판단", "행사판단", "code", None, "노드별 보유자 의사결정"),
-    ("트리_별도매도청구권", "별도 매도청구권", "sc", NUM2, "max(복합상품가치 - 매도청구가격, 보유가치) x 행사비율, 가치비중 할인"),
+    ("트리_별도매도청구권", "별도 매도청구권", "sc", NUM2, "max(복합상품가치 - 매도청구가격, 보유가치) x 행사비율"),
 ]
 
 

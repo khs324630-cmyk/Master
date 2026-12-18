@@ -80,6 +80,8 @@ class CBInput:
     curve_extrap: str = "수평"        # 첫 테너 이전 구간: 수평 / 선형(첫 두 점 직선 연장)
     refix_type: str = "하향"          # 하향 / 상하향(최초 전환가 한도 내 시가로 재조정)
     call_type: str = "내재"           # 내재(복합상품 안에서 행사) / 별도(제3자 지정, 별도 파생상품으로 평가)
+    call_sep_method: str = "가중할인"   # 별도 평가 방식: 가중할인(외부 TF 프로그램) / 발행자접근 / 제3자접근
+    call_deduct: bool = False         # 별도 매도청구권가치를 복합금융상품가치(보유자 가치)에서 차감
     call_rule: str = "보유가치"        # 매도청구 행사 판단: 보유가치(계속보유가치 > 콜가격) / 전환가치(노드 전환가치 > 콜가격)
     cp_schedule: list = field(default_factory=list)   # 확정 전환가격 일정 [(일자, 전환가격)], 있으면 경로 리픽싱 대신 적용
     rate_vol: list = field(default_factory=list)      # 위험할인 금리 변동성 [(테너, 연 변동성)]: 있으면 BDT 금리 트리로 주계약, 풋, 콜 평가
@@ -358,13 +360,22 @@ def price_tree(c: CBInput, *, conversion=True, puts=True, calls=True, refix=True
     conv = conv_full if (conversion and s_conv1 >= n) else np.zeros((n + 1, K))
     V = np.maximum(conv, red)
     B = np.where(conv > red, 0.0, red)
+    sm = c.call_sep_method
+    split = bool(sc_at) and sm in ("발행자접근", "제3자접근")
     C = np.maximum((V - sc_at[n]) if n in sc_at else 0.0, 0.0) * np.ones_like(V) if sc_at else None
+    if split:   # 매도청구권 가치를 지분분(CE, 무위험 할인)과 부채분(CD, 위험할인)으로 분리
+        q = (conv > red).astype(float)            # 전환확률
+        CE, CD = _sc_ex(sm, V - B, B, sc_at.get(n), q, V - sc_at[n] > 0 if n in sc_at else np.zeros_like(V, bool),
+                        np.zeros_like(V), np.zeros_like(V))
+        C = CE + CD
     idx = _idx(S, n in rfx_state, new_cp, snap)
     if record:
         nodes[n] = _node(S, cpn_ * np.ones((1, K)), conv_full, None, V, B,
                          np.where(conv > red, CONV, MATURITY), idx, W[n] if W else None, C)
     V, B = _remap(V, B, idx)
     C = _remap(C, None, idx)[0] if C is not None else None
+    if split:
+        CE, CD, q = (_remap(x, None, idx)[0] for x in (CE, CD, q))
 
     for i in range(n - 1, -1, -1):
         j = np.arange(i + 1)
@@ -375,7 +386,11 @@ def price_tree(c: CBInput, *, conversion=True, puts=True, calls=True, refix=True
         Bc = df_b * (p * B[1:] + (1 - p) * B[:-1]) + cpn.get(i, 0.0) * (i > 0)
         Ec = df_r * (p * E1[1:] + (1 - p) * E1[:-1])
         H = Bc + Ec
-        if C is not None:   # 별도 매도청구권: 다음 노드의 자본/부채 가치비중으로 가중한 할인율
+        if split:
+            hE = df_r * (p * CE[1:] + (1 - p) * CE[:-1])
+            hD = df_b * (p * CD[1:] + (1 - p) * CD[:-1])
+            qn = p * q[1:] + (1 - p) * q[:-1]
+        elif C is not None:   # 별도 매도청구권: 다음 노드의 자본/부채 가치비중으로 가중한 할인율
             r_ = np.divide(E1 * tp.f_rf[i] + B * tp.f_rk[i], V, out=np.zeros_like(V), where=V != 0)
             Cd = C * np.exp(-r_ * tp.dt)
             Cc = p * Cd[1:] + (1 - p) * Cd[:-1]
@@ -402,7 +417,15 @@ def price_tree(c: CBInput, *, conversion=True, puts=True, calls=True, refix=True
             Vn = np.where(hit, conv, Vn)
             Bn = np.where(hit, 0.0, Bn)
             code = np.where(hit, CONV, code)
-        if C is not None:
+        if split:
+            q = np.where(code == CONV, 1.0, np.where(code == HOLD, qn, 0.0))
+            if i in sc_at:
+                pay = Vn - sc_at[i] - cpn.get(i, 0.0)
+                CE, CD = _sc_ex(sm, Vn - Bn, Bn - cpn.get(i, 0.0), sc_at[i], q, (pay > 0) & (pay >= hE + hD), hE, hD)
+            else:
+                CE, CD = hE, hD
+            C = CE + CD
+        elif C is not None:
             ex = np.maximum(Vn - sc_at[i] - cpn.get(i, 0.0), 0.0) if i in sc_at else 0.0
             C = np.maximum(Cc, ex)
         idx = _idx(S, i in rfx_state and i > 0, new_cp, snap)
@@ -411,11 +434,23 @@ def price_tree(c: CBInput, *, conversion=True, puts=True, calls=True, refix=True
         V, B = _remap(Vn, Bn, idx)
         if C is not None:
             C = _remap(C, None, idx)[0]
+        if split:
+            CE, CD, q = (_remap(x, None, idx)[0] for x in (CE, CD, q))
 
     return {"V": float(V[0, k0]), "B": float(B[0, k0]), "C": float(C[0, k0]) if C is not None else 0.0,
             "tp": tp, "K": K, "nodes": nodes,
             "steps": {"put": put_at, "call": call_at or sc_at, "refix": sorted(rfx) or sorted(sched),
                       "conv": (s_conv0, s_conv1), "coupon": cpn}}
+
+
+def _sc_ex(method, E, B, K, q, ex, hE, hD):
+    """별도 매도청구권 노드값(지분분, 부채분). 행사 시 전환사채를 K에 취득.
+    발행자접근: 지분분 = 전환사채 지분요소, 부채분 = 부채요소 - K
+    제3자접근: 행사가격 K를 전환확률 q로 나눠 지분분 = 지분요소 - K q, 부채분 = 부채요소 - K (1 - q)"""
+    if K is None:
+        return hE, hD
+    kE, kD = (K * q, K * (1 - q)) if method == "제3자접근" else (0.0, K)
+    return np.where(ex, E - kE, hE), np.where(ex, B - kD, hD)
 
 
 def _remap(V, B, idx):
@@ -542,6 +577,9 @@ def valuate(c: CBInput) -> dict:
             res["전환가치(전환권)"] = no_call["V"] - sb - bd["조기상환권(BDT)"]
     if sep:   # 제3자 지정 매도청구권: 복합상품과 별도 파생상품(발행회사 또는 지정인 자산), 행사비율 적용
         res["별도 매도청구권가치"] = c.call_ratio * no_call["C"]
+        if c.call_deduct:   # 보유자 가치 = 매도청구권 제외 복합상품가치 - 별도 매도청구권가치
+            res["매도청구권가치"] = -res["별도 매도청구권가치"]
+            res["복합금융상품가치"] = no_call["V"] - res["별도 매도청구권가치"]
     return {"res": res, "tp": tp, "cf": cf, "steps": total["steps"], "K": total["K"]}
 
 

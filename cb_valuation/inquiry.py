@@ -52,6 +52,10 @@ def _scenarios(c):
         out.append(("매도청구권 제외", "매도청구권 미반영", replace(c, calls=[])))
         if c.call_type == "별도":
             out.append(("매도청구권 내재 평가", "복합상품 안에서 발행자가 행사하는 것으로 평가", replace(c, call_type="내재")))
+            for m, why in (("발행자접근", "지분분 무위험, 부채분 위험할인"), ("제3자접근", "행사가격을 전환확률로 배분"),
+                           ("가중할인", "전환사채 자본, 부채 비중 가중 할인율")):
+                if m != c.call_sep_method:
+                    out.append((f"별도 매도청구권 {m}", why, replace(c, call_sep_method=m)))
         else:
             out.append(("매도청구권 별도 평가", "제3자 지정 매도청구권을 별도 파생상품으로 평가", replace(c, call_type="별도")))
             r_ = "보유가치" if c.call_rule == "전환가치" else "전환가치"
@@ -63,7 +67,12 @@ def _scenarios(c):
 
 
 def _value(c):
-    return straight_bond(c)[0], _blend_call(c, tp=tree_param(c))["V"]
+    tp = tree_param(c)
+    if c.call_type == "별도" and c.call_deduct and c.calls:
+        from .engine import price_tree
+        r = price_tree(c, calls=False, tp=tp, sep_call=True)
+        return straight_bond(c)[0], r["V"] - c.call_ratio * r["C"]
+    return straight_bond(c)[0], _blend_call(c, tp=tp)["V"]
 
 
 def needs_inquiry(c, res, tol=1.0) -> list:

@@ -132,7 +132,8 @@ def load(path, unit=10000.0) -> tuple[CBInput, dict]:
         rf_curve=rf_pts, risky_curve=rk,
         step_days=7, day_count="30/360", curve_extrap="선형",
         puts=puts, calls=calls, call_ratio=ratio or 1.0,
-        call_type="별도" if calls else "내재", cp_schedule=sched, unit=unit,
+        call_type="별도" if calls else "내재", call_sep_method="가중할인", call_deduct=False,
+        cp_schedule=sched, unit=unit,
     )
     # 위험할인 커브는 만기수익률 붓스트래핑(수익률선형, 분기 이표), 무위험은 현물이자율 그대로
     c.curve_type, c.bootstrap_method, c.risky_cpn_months = "무위험 현물이자율", "수익률선형", 3
@@ -243,7 +244,7 @@ def to_template(c: CBInput, path, log=None):
     rf, rk, rv = dict(c.rf_curve), dict(c.risky_curve), dict(c.rate_vol)
     curve = [(t, rf.get(t), rk.get(t), rv.get(t)) for t in sorted(set(rf) | set(rk) | set(rv))]
     notes = {"name": "외부 평가 프로그램 엑셀에서 가져옴", "curve_type": "무위험은 노드별 현물이자율, 위험할인은 만기수익률(분기 이표) 붓스트래핑",
-             "call_type": "외부 프로그램: 제3자 지정 매도청구권을 별도 옵션으로 평가", "step_days": "외부 프로그램 노드 간격(잔존일수/7 내림)",
+             "call_type": "외부 프로그램: 제3자 지정 매도청구권을 별도 옵션으로 평가", "call_sep_method": "외부 프로그램: 전환사채 자본, 부채 비중 가중 할인율", "call_deduct": "외부 프로그램: 복합상품가치와 별도 표시", "step_days": "외부 프로그램 노드 간격(잔존일수/7 내림)",
              "day_count": "외부 프로그램: 할인기간 30/360, 금리 조회는 경과일/365"}
     if c.bond_model == "BDT":
         notes.update({"bond_model": "외부 프로그램(BDT_ONLY): 주계약, 조기상환권을 금리 트리로 평가",
