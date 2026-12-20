@@ -278,6 +278,7 @@ def _questions(c, res, tp, diff, best, bond_best, rep_v, log):
     for k in ("매도청구권가치", "별도 매도청구권가치"):
         if k in diff:
             basis = (f"행사비율 {c.call_ratio:.0%}, 평가 방식 {c.call_type}, 행사 판단 {c.call_rule} 기준, " + _period(c.calls, "매도청구")
+                     + (", 매도청구권가치 = (사채+풋+콜) - (사채+풋), 전환권 없는 채권 트리" if c.decomp == "보고서" and c.call_type != "별도" else "")
                      + (", 별도 평가는 매도청구권 제외 복합상품가치를 기초로 한 미국형 옵션(가치비중 할인)" if c.call_type == "별도" else ""))
             qs.append((k, d(k),
                        "매도청구권(콜옵션)의 행사 주체(발행회사 또는 제3자 지정), 행사가능 비율, 평가 방식(복합상품 안에서 행사 또는 별도 파생상품), "

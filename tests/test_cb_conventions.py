@@ -113,3 +113,18 @@ def test_call_rule_conversion_value_calls_before_conversion_window():
     nocall = valuate(_cb(**{**kw, "calls": []}))["res"]
     assert hold["복합금융상품가치"] < conv["복합금융상품가치"] < nocall["복합금융상품가치"]
     assert abs(conv["전환권가치(전환사채가치-주채무가치)"] - (conv["복합금융상품가치"] - conv["주채무가치"])) < 1e-9
+
+
+def test_report_style_decomposition_sums_to_total():
+    """보고서 방식: 풋, 콜은 채권 트리, 전환권은 잔여. 합계는 공정가치와 일치."""
+    kw = dict(stock_price=4000, puts=[OptionDate(date(2027, 2, 3), 1.03, None)],
+              calls=[OptionDate(date(2026, 8, 3), None, 0.04, date(2027, 2, 3))], call_ratio=0.3, steps_per_year=52)
+    keys = ("주채무가치", "상환가치(조기상환청구권)", "전환가치(전환권)", "매도청구권가치")
+    for dec in ("보고서", "순차"):
+        r = valuate(_cb(decomp=dec, **kw))["res"]
+        assert abs(sum(r[k] for k in keys) - r["복합금융상품가치"]) < 1e-6
+    c = _cb(**kw)
+    bp = price_tree(c, conversion=False, calls=False, refix=False)["V"]
+    bpc = price_tree(c, conversion=False, refix=False)["V"]
+    r = valuate(c)["res"]
+    assert abs(r["매도청구권가치"] - 0.3 * (bpc - bp)) < 1e-6

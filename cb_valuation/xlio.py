@@ -76,6 +76,8 @@ FIELDS = [
     ("매도청구권", None),
     ("call_ratio", "매도청구권 행사비율(액면 대비)", "p", 0.30, "옵션일정 시트에 일자 입력"),
     ("call_type", "매도청구권 평가 방식", "t", "내재", "내재(복합상품 안에서 행사) / 별도(제3자 지정, 복합상품과 분리된 옵션)"),
+    ("decomp", "항목 분해 방식", "t", "보고서",
+     "보고서(풋, 콜은 전환권 없는 채권 트리, 전환권 = 전환사채가치 - 일반채 - (풋 - 콜)) / 순차(옵션을 하나씩 더한 가치 차이)"),
     ("call_rule", "매도청구 행사 판단 기준", "t", "보유가치",
      "보유가치(계속보유가치 > 콜가격이면 행사) / 전환가치(노드 전환가치 > 콜가격이면 행사, 전환청구기간 전에도 적용)"),
     ("bond_model", "상환가치 산정 모형", "t", "확정금리", "확정금리(TF 트리) / BDT(금리커브 시트 금리변동성으로 금리 트리, 변동성 입력 시 참고값 표시)"),
@@ -298,6 +300,7 @@ def read_input(path) -> CBInput:
     kw["refix_type"] = kw.get("refix_type") or "하향"
     kw["call_type"] = kw.get("call_type") or "내재"
     kw["call_rule"] = kw.get("call_rule") or "보유가치"
+    kw["decomp"] = kw.get("decomp") or "보고서"
     kw["bond_model"] = kw.get("bond_model") or "확정금리"
     kw["issue_price_pct"] = kw.get("issue_price_pct") or 1.0
 
@@ -383,7 +386,9 @@ def write_result(c: CBInput, path, log=None, ext=None, other=None):
            ("만기상환금액", res["만기상환금액"], NUMX)]
     k = "전환권가치(전환사채가치-주채무가치)"
     if k in res:
-        ref.append(("전환권가치(평가기관 방식: 풋, 콜 반영 전환사채가치 - 주채무가치)", res[k], NUMX))
+        ref.append(("전환사채가치 - 주채무가치(풋, 콜 포함 옵션가치 합계)", res[k], NUMX))
+    ref += [(k, res[k], NUMX)
+            for k in ("전환가치(순차 분해)", "매도청구권가치(순차 분해)") if k in res]
     ref += [(f"{k}, 금리 트리", res[k], NUMX) for k in ("주계약(BDT)", "조기상환권(BDT)", "수의상환권(BDT)") if k in res]
     for k, v, f in ref:
         r += 1
@@ -392,7 +397,10 @@ def write_result(c: CBInput, path, log=None, ext=None, other=None):
     r += 2
     notes = [
         "평가모형: Tsiveriotis-Fernandes 이항모형(부채요소는 위험할인율, 자본요소는 무위험이자율로 할인)",
-        "상환가치 = (사채+조기상환청구권) - 주채무가치, 전환가치 = (사채+풋+전환권) - (사채+풋)",
+        "상환가치 = (사채+조기상환청구권) - 주채무가치" + (
+            ", 매도청구권가치 = (사채+풋+콜) - (사채+풋), 전환권 없는 채권 트리(행사비율 가중), 전환가치 = 전환사채가치 - 주채무가치 - 상환가치 - 매도청구권가치"
+            if c.decomp == "보고서" and c.calls and c.call_type != "별도" else ", 전환가치 = (사채+풋+전환권) - (사채+풋)"),
+        "매도청구권가치(순차 분해) = 전체가치 - 매도청구권 제외 가치, 참고 지표 표시" if c.decomp == "보고서" and c.calls and c.call_type != "별도" else
         "매도청구권가치 = 전체가치 - 매도청구권 제외 가치(보유자 입장에서 차감 항목), 행사비율로 가중" if c.call_type != "별도" else
         "별도 매도청구권 = 매도청구권 제외 복합상품가치를 기초로 한 미국형 옵션 x 행사비율(할인율은 노드별 자본/부채 가치비중 가중)",
         "리픽싱은 전환가격을 상태변수로 두어 경로별 하향조정(하한 적용)을 반영",
@@ -428,6 +436,8 @@ def write_result(c: CBInput, path, log=None, ext=None, other=None):
         ("첫 테너 이전 구간", c.curve_extrap, None, None, ""),
         ("리픽싱 방향", "확정 전환가격 일정" if c.cp_schedule else c.refix_type, None, None, ""),
         ("매도청구권 평가 방식", c.call_type if c.calls else "해당 없음", None, None, ""),
+        ("항목 분해 방식", c.decomp, None, None,
+         "풋, 콜은 채권 트리, 전환권은 잔여" if c.decomp == "보고서" else "옵션을 하나씩 더한 가치 차이"),
         ("매도청구 행사 판단 기준", c.call_rule if c.calls else "해당 없음", None, None,
          "노드 전환가치 > 콜가격이면 행사" if c.call_rule == "전환가치" else "계속보유가치 > 콜가격이면 행사"),
         ("노드 간격(dt, 년)", tp.dt, None, "0.000000", ""),

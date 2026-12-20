@@ -80,6 +80,7 @@ class CBInput:
     curve_extrap: str = "수평"        # 첫 테너 이전 구간: 수평 / 선형(첫 두 점 직선 연장)
     refix_type: str = "하향"          # 하향 / 상하향(최초 전환가 한도 내 시가로 재조정)
     call_type: str = "내재"           # 내재(복합상품 안에서 행사) / 별도(제3자 지정, 별도 파생상품으로 평가)
+    decomp: str = "보고서"             # 항목 분해: 보고서(풋, 콜은 채권 트리, 전환권은 잔여) / 순차(옵션을 하나씩 더한 차이)
     call_rule: str = "보유가치"        # 매도청구 행사 판단: 보유가치(계속보유가치 > 콜가격) / 전환가치(노드 전환가치 > 콜가격)
     cp_schedule: list = field(default_factory=list)   # 확정 전환가격 일정 [(일자, 전환가격)], 있으면 경로 리픽싱 대신 적용
     rate_vol: list = field(default_factory=list)      # 위험할인 금리 변동성 [(테너, 연 변동성)]: 있으면 BDT 금리 트리로 주계약, 풋, 콜 평가
@@ -386,7 +387,7 @@ def price_tree(c: CBInput, *, conversion=True, puts=True, calls=True, refix=True
         can_conv = conversion and s_conv0 <= i <= s_conv1
         if i in call_at:   # 발행자는 계속보유가치(또는 전환가치)가 콜가격보다 크면 행사, 보유자는 max(콜가격, 전환가치)
             cp_ = call_at[i] + cpn.get(i, 0.0)
-            hit = conv > cp_ if c.call_rule == "전환가치" else Vn > cp_
+            hit = conv > cp_ if (c.call_rule == "전환가치" and conversion) else Vn > cp_
             take = np.maximum(cp_, conv) if can_conv else np.full_like(Vn, cp_)
             Bn = np.where(hit, np.where(take > cp_, 0.0, cp_), Bn)
             Vn = np.where(hit, take, Vn)
@@ -514,8 +515,13 @@ def valuate(c: CBInput) -> dict:
     no_refix = _blend_call(c, refix=False, tp=tp)
 
     put_val = bond_put["V"] - sb   # 트리 이산화 차이는 상환가치에 흡수(합계 일치)
-    conv_val = no_call["V"] - bond_put["V"]
-    call_val = total["V"] - no_call["V"]
+    seq_conv, seq_call = no_call["V"] - bond_put["V"], total["V"] - no_call["V"]
+    if c.decomp == "보고서" and c.calls and c.call_type != "별도":
+        # 평가기관 방식: 풋, 콜은 전환권 없는 채권 트리에서 산정, 전환권 = 전환사채가치 - 일반채 - (풋 - 콜)
+        call_val = _blend_call(c, conversion=False, refix=False, tp=tp)["V"] - bond_put["V"]
+        conv_val = total["V"] - sb - put_val - call_val
+    else:
+        conv_val, call_val = seq_conv, seq_call
     res = {
         "주채무가치": sb,
         "주채무가치(트리)": bond_tree["V"],
@@ -532,6 +538,8 @@ def valuate(c: CBInput) -> dict:
     }
     if c.calls and c.call_type != "별도":   # 평가기관 방식 대조용: 전환권가치 = 전환사채가치(풋, 콜 반영) - 주채무가치
         res["전환권가치(전환사채가치-주채무가치)"] = total["V"] - sb
+        if c.decomp == "보고서":   # 순차 분해(옵션을 하나씩 더한 차이) 참고값
+            res["전환가치(순차 분해)"], res["매도청구권가치(순차 분해)"] = seq_conv, seq_call
     if c.rate_vol or c.rate_vol_nodes:   # BDT 금리 트리(참고 또는 상환가치 대체)
         from .bdt import value as bdt_value
         bd = bdt_value(c)
@@ -539,7 +547,7 @@ def valuate(c: CBInput) -> dict:
             res[k] = bd[k]
         if c.bond_model == "BDT":
             res["상환가치(조기상환청구권)"] = bd["조기상환권(BDT)"]
-            res["전환가치(전환권)"] = no_call["V"] - sb - bd["조기상환권(BDT)"]
+            res["전환가치(전환권)"] = total["V"] - sb - bd["조기상환권(BDT)"] - call_val
     if sep:   # 제3자 지정 매도청구권: 복합상품과 별도 파생상품(발행회사 또는 지정인 자산), 행사비율 적용
         res["별도 매도청구권가치"] = c.call_ratio * no_call["C"]
     return {"res": res, "tp": tp, "cf": cf, "steps": total["steps"], "K": total["K"]}
